@@ -397,6 +397,8 @@ def calculate_expected_series_win(
     ctx=None,
     *,
     cache: SeriesPredictionCache | None = None,
+    team_a_starts_veto_prob: float | None = None,
+    major_rules: bool = False,
 ):
     """
     Calculates the Expected Series Win Probability by mating the Veto Simulator
@@ -435,36 +437,49 @@ def calculate_expected_series_win(
             elif sv_norm == t_b_id:
                 veto_start = "b"
     
+    sim_kwargs = {"major_rules": True} if major_rules else {}
     if veto_start:
         # Single batch: one team always starts
         seq, _ = veto_sim.run_simulations(
-            stats_a, stats_b, iters=iters, series_format=series_format, starts_veto=veto_start
+            stats_a, stats_b, iters=iters, series_format=series_format, starts_veto=veto_start, **sim_kwargs
         )
-        batches = [(seq, iters, veto_start)]
+        batches = [(seq, iters, veto_start, 1.0)]
         sequence_counts = seq
     else:
-        # 50/50 split: run half iterations for each starting team
-        iters_a = iters // 2
-        iters_b = iters - iters_a
-        seq_a, _ = veto_sim.run_simulations(
-            stats_a, stats_b, iters=iters_a, series_format=series_format, starts_veto="a"
-        )
-        seq_b, _ = veto_sim.run_simulations(
-            stats_a, stats_b, iters=iters_b, series_format=series_format, starts_veto="b"
-        )
-        batches = [(seq_a, iters_a, "a"), (seq_b, iters_b, "b")]
-        # Merge sequence counts for display
-        sequence_counts = {}
-        for sd, _, _ in batches:
-            for k, v in sd.items():
-                sequence_counts[k] = sequence_counts.get(k, 0) + v
+        p_a = 0.5 if team_a_starts_veto_prob is None else max(0.0, min(1.0, float(team_a_starts_veto_prob)))
+        if p_a >= 1.0:
+            seq, _ = veto_sim.run_simulations(
+                stats_a, stats_b, iters=iters, series_format=series_format, starts_veto="a", **sim_kwargs
+            )
+            batches = [(seq, iters, "a", 1.0)]
+            sequence_counts = seq
+        elif p_a <= 0.0:
+            seq, _ = veto_sim.run_simulations(
+                stats_a, stats_b, iters=iters, series_format=series_format, starts_veto="b", **sim_kwargs
+            )
+            batches = [(seq, iters, "b", 1.0)]
+            sequence_counts = seq
+        else:
+            iters_a = max(1, min(iters - 1, int(round(iters * p_a)))) if iters >= 2 else 1
+            iters_b = max(1, iters - iters_a)
+            seq_a, _ = veto_sim.run_simulations(
+                stats_a, stats_b, iters=iters_a, series_format=series_format, starts_veto="a", **sim_kwargs
+            )
+            seq_b, _ = veto_sim.run_simulations(
+                stats_a, stats_b, iters=iters_b, series_format=series_format, starts_veto="b", **sim_kwargs
+            )
+            batches = [(seq_a, iters_a, "a", p_a), (seq_b, iters_b, "b", 1.0 - p_a)]
+            # Merge sequence counts for display
+            sequence_counts = {}
+            for sd, _, _, _ in batches:
+                for k, v in sd.items():
+                    sequence_counts[k] = sequence_counts.get(k, 0) + v
     
     # 4. Calculate expected win probability using Law of Total Probability
     expected_win_prob = 0.0
     score_probs = {score: 0.0 for score in scoreline_order(bo)}
     
-    for seq_dict, batch_iters, starter in batches:
-        batch_weight = batch_iters / iters
+    for seq_dict, batch_iters, starter, batch_weight in batches:
         
         # Sort paths and truncate based on threshold
         sorted_paths = sorted(seq_dict.items(), key=lambda x: x[1], reverse=True)

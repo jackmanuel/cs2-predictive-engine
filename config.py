@@ -42,6 +42,14 @@ MC_THRESHOLD = 0.90         # Cumulative probability cutoff for path selection
 SWISS_VETO_ITERATIONS = 1000
 SWISS_STAGE_ITERATIONS = 10000
 
+# Probability that the higher-seeded team chooses Team B (letting the lower seed
+# start the veto) in Valve Major Swiss matches. Recalibrate from scraped Major
+# data with: python scripts/analyze_major_veto_order.py
+SWISS_LOWER_SEED_STARTS_VETO_PROB = {
+    "bo1": 0.90,
+    "bo3": 0.87,
+}
+
 # --- Model Hyperparameters ---
 LEARNING_RATE = 1e-3
 BATCH_SIZE = 32

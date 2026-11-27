@@ -1681,6 +1681,13 @@
                 }
 
                 bracketLastTeams = data.teams;
+                const bo3OnlyInput = document.getElementById("bracket-bo3-only");
+                if (bo3OnlyInput) {
+                    const stageMatch = url.replace(/\/+$/, "").match(/\/Stage_([1-3])$/i);
+                    if (stageMatch) {
+                        bo3OnlyInput.checked = stageMatch[1] === "3";
+                    }
+                }
                 resetBracketResults(null, true);
                 if (data.saved_links) {
                     savedLiquipediaLinks = data.saved_links;

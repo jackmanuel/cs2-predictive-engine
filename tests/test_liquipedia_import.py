@@ -240,3 +240,46 @@ def test_import_supports_legacy_swiss_standings():
 
     expected_names = ["Team 1 Gaming", *teams[1:]]
     assert dashboard_server._liquipedia_round_one_seeds(soup, {"Team 1 Gaming"}) == expected_names
+
+
+def test_import_reorders_schedule_sorted_matchlist_using_swisstable_seed_column():
+    # Matchlist is in broadcast/schedule order (1v9, 7v15, 2v10, 6v14, 3v11, 4v12, 5v13, 8v16),
+    # while swisstable carries each team's true initial seed 1..16.
+    seeds = [f"Seed {i}" for i in range(1, 17)]
+    schedule_order = [0, 6, 1, 5, 2, 3, 4, 7]
+    r1_matches = [(seeds[i], seeds[i + 8]) for i in schedule_order]
+
+    # Put swisstable rows in arbitrary standings order (reversed) with an explicit Seed column.
+    swiss_rows = "".join(
+        f"<tr><td>{i}</td><td>{seeds[i - 1]}</td><td>1-0</td></tr>"
+        for i in range(16, 0, -1)
+    )
+    html = (
+        matchlist("Round 1 Matches", r1_matches)
+        + f'<table class="swisstable"><tr><th>Seed</th><th>Team</th><th>W-L</th></tr>{swiss_rows}</table>'
+    )
+    soup = BeautifulSoup(html, "html.parser")
+
+    assert dashboard_server._liquipedia_round_one_seeds(soup, set()) == seeds
+
+
+def test_import_reorders_matchlist_using_participant_teamcards():
+    seeds = [f"Seed {i}" for i in range(1, 17)]
+    # Broadcast order AND one pair has lower seed on the left.
+    r1_matches = [
+        (seeds[14], seeds[6]),
+        (seeds[0], seeds[8]),
+        (seeds[1], seeds[9]),
+        (seeds[5], seeds[13]),
+        (seeds[2], seeds[10]),
+        (seeds[3], seeds[11]),
+        (seeds[4], seeds[12]),
+        (seeds[7], seeds[15]),
+    ]
+    teamcards = "".join(
+        f'<div class="teamcard"><center><span class="team-template-text">{team}</span></center></div>'
+        for team in seeds
+    )
+    soup = BeautifulSoup(teamcards + matchlist("Round 1 Matches", r1_matches), "html.parser")
+
+    assert dashboard_server._liquipedia_round_one_seeds(soup, set()) == seeds

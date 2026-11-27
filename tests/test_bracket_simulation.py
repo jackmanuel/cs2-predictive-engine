@@ -169,7 +169,7 @@ def test_swiss_reuses_veto_stats_and_map_scores_per_request(monkeypatch):
         team_stats_calls.append(team_id)
         return team_id
 
-    def run_simulations(stats_a, stats_b, *, iters, series_format, starts_veto):
+    def run_simulations(stats_a, stats_b, *, iters, series_format, starts_veto, major_rules=False):
         sequences = {
             "bo1": "Mirage",
             "bo3": "Mirage,Nuke,Ancient",
@@ -301,3 +301,89 @@ def test_sixteen_team_swiss_simulation_bo3_only(monkeypatch):
     for round_info in payload["rounds"]:
         for match in round_info["matches"]:
             assert match["format"] == "BO3"
+
+
+def test_six_team_swiss_pairings_follow_valve_priority_table():
+    teams = [dashboard_server.SwissTeam(f"T{i}", i - 1) for i in range(1, 7)]
+    # T2 has already played T4 and T5, while T1 vs T6 is legal.
+    # Greedy backtracking on T1 would pick Priority #7 (1v6, 2v3, 4v5);
+    # Valve's official table must pick Priority #3 (1v5, 2v6, 3v4).
+    history = {t.name: set() for t in teams}
+    history["T2"].update({"T4", "T5"})
+    history["T4"].add("T2")
+    history["T5"].add("T2")
+
+    pairings = dashboard_server.find_swiss_pairings(teams, history)
+    assert [(a.name, b.name) for a, b in pairings] == [("T1", "T5"), ("T2", "T6"), ("T3", "T4")]
+
+
+def test_swiss_passes_major_rules_and_higher_seed_veto_probs(monkeypatch):
+    from config import SWISS_LOWER_SEED_STARTS_VETO_PROB
+
+    calls = []
+
+    def fake_series(team_a, team_b, **kwargs):
+        calls.append((kwargs["series_format"], kwargs.get("major_rules"), kwargs.get("team_a_starts_veto_prob")))
+        return {"expected_win_prob": 0.5}
+
+    def fake_swiss(teams, series_format, threshold, iters, lookup, *, bo3_only):
+        lookup(teams[0], teams[8], "bo1")
+        lookup(teams[0], teams[8], "bo3")
+        return [], [], None
+
+    monkeypatch.setattr(dashboard_server, "get_playground_predictor_context", lambda: object())
+    monkeypatch.setattr(dashboard_server, "simulate_swiss_stage", fake_swiss)
+    monkeypatch.setattr(model.predict, "calculate_expected_series_win", fake_series)
+
+    _, status = dashboard_server.bracket_simulation_payload(
+        {"format": "16", "teams": [f"Team_{i}" for i in range(1, 17)], "iters": 100}
+    )
+    assert status == HTTPStatus.OK
+    assert calls == [
+        ("bo1", True, 1.0 - SWISS_LOWER_SEED_STARTS_VETO_PROB["bo1"]),
+        ("bo3", True, 1.0 - SWISS_LOWER_SEED_STARTS_VETO_PROB["bo3"]),
+    ]
+
+
+def test_bo3_veto_second_ban_order_differs_between_standard_and_major(monkeypatch):
+    def make_stats(name):
+        stats = {
+            m: {
+                "win_rate": 0.5,
+                "pick_rate": 0.5,
+                "play_rate": 0.5,
+                "loss_rate": 0.5,
+                "sample_size": 10,
+                "picks": 2,
+                "ban_slot_counts": {},
+                "eventual_ban_counts": {},
+                "team_ban_count": 0,
+            }
+            for m in veto_sim.MAP_POOL
+        }
+        stats["metadata"] = {
+            "name": name,
+            "total_series": 10,
+            "pickable_series": 10,
+            "ban_series": 0,
+            "ban_slot_totals": {},
+            "eventual_ban_totals": {},
+            "team_ban_total": 0,
+        }
+        return stats
+
+    ban_actors = []
+
+    def spy_ban_weight(current_stats, opponent_stats, pool, **kwargs):
+        ban_actors.append(current_stats["metadata"]["name"])
+        return [1.0] * len(pool)
+
+    monkeypatch.setattr(veto_sim, "get_ban_weight", spy_ban_weight)
+    stats_a, stats_b = make_stats("A"), make_stats("B")
+
+    veto_sim.simulate_veto(stats_a, stats_b, series_format="bo3", major_rules=False)
+    assert ban_actors == ["A", "B", "A", "B"]
+
+    ban_actors.clear()
+    veto_sim.simulate_veto(stats_a, stats_b, series_format="bo3", major_rules=True)
+    assert ban_actors == ["A", "B", "B", "A"]

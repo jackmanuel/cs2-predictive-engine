@@ -359,29 +359,37 @@ def get_pick_weight(current_stats, pool):
         weights.append(max(w, 1e-6))
     return weights
 
-def simulate_veto(stats_a: dict, stats_b: dict, series_format: str = "bo3") -> List[str]:
+def simulate_veto(stats_a: dict, stats_b: dict, series_format: str = "bo3", major_rules: bool = False) -> List[str]:
     """
     Simulates a Best-of-1, Best-of-3, or Best-of-5 veto sequence.
+    When major_rules=True, BO3 follows Valve's Major Supplemental Rulebook
+    second-ban order (B ban, A ban) instead of the standard non-Major order (A ban, B ban).
     """
     pool = MAP_POOL.copy()
     played_maps = []
-    
+
     # Define the sequence of moves (Type, Team, isFirstBan)
     if series_format == "bo1":
-        # User specified: A ban, A ban, B ban, B ban, B ban, A ban
+        # Major BO1: A ban, A ban, B ban, B ban, B ban, A ban
         steps = [
             ("ban", "a", True), ("ban", "a", True),
             ("ban", "b", True), ("ban", "b", True), ("ban", "b", True),
             ("ban", "a", False)
         ]
     elif series_format == "bo5":
-        # User specified: A ban, B ban, A pick, B pick, etc.
+        # A ban, B ban, A pick, B pick, A pick, B pick
         steps = [
             ("ban", "a", True), ("ban", "b", True),
             ("pick", "a"), ("pick", "b"),
             ("pick", "a"), ("pick", "b")
         ]
-    else: # Default BO3
+    elif major_rules: # Valve Major BO3: A ban, B ban, A pick, B pick, B ban, A ban
+        steps = [
+            ("ban", "a", True), ("ban", "b", True),
+            ("pick", "a"), ("pick", "b"),
+            ("ban", "b", False), ("ban", "a", False)
+        ]
+    else: # Standard non-Major BO3: A ban, B ban, A pick, B pick, A ban, B ban
         steps = [
             ("ban", "a", True), ("ban", "b", True),
             ("pick", "a"), ("pick", "b"),
@@ -419,7 +427,7 @@ def simulate_veto(stats_a: dict, stats_b: dict, series_format: str = "bo3") -> L
     played_maps.append(pool[0])
     return played_maps
 
-def run_simulations(stats_a: dict, stats_b: dict, iters: int = MC_ITERATIONS, series_format: str = "bo3", starts_veto: str = None):
+def run_simulations(stats_a: dict, stats_b: dict, iters: int = MC_ITERATIONS, series_format: str = "bo3", starts_veto: str = None, major_rules: bool = False):
     """
     Runs multiple Monte Carlo simulations of the map veto process.
     Returns sequence_counts (dict) and map_counts (dict).
@@ -449,7 +457,7 @@ def run_simulations(stats_a: dict, stats_b: dict, iters: int = MC_ITERATIONS, se
             else:
                 first, second = stats_b, stats_a
 
-        played = simulate_veto(first, second, series_format)
+        played = simulate_veto(first, second, series_format, major_rules=major_rules)
         for m in played:
             map_counts[m] += 1
         

@@ -1169,9 +1169,37 @@ class SwissTeam:
         self.opponents = []  # history of opponent names (strings)
 
 
+# Valve Counter-Strike Major Supplemental Rulebook: 15-row priority table for
+# 6-team Swiss pools (Rounds 4 and 5: 2-1, 1-2, 2-2), using 0-based indices
+# into the pool sorted by (-buchholz, initial_seed).
+VALVE_SIX_TEAM_SWISS_PRIORITIES = (
+    ((0, 5), (1, 4), (2, 3)),  # 1: 1v6, 2v5, 3v4
+    ((0, 5), (1, 3), (2, 4)),  # 2: 1v6, 2v4, 3v5
+    ((0, 4), (1, 5), (2, 3)),  # 3: 1v5, 2v6, 3v4
+    ((0, 4), (1, 3), (2, 5)),  # 4: 1v5, 2v4, 3v6
+    ((0, 3), (1, 5), (2, 4)),  # 5: 1v4, 2v6, 3v5
+    ((0, 3), (1, 4), (2, 5)),  # 6: 1v4, 2v5, 3v6
+    ((0, 5), (1, 2), (3, 4)),  # 7: 1v6, 2v3, 4v5
+    ((0, 4), (1, 2), (3, 5)),  # 8: 1v5, 2v3, 4v6
+    ((0, 2), (1, 5), (3, 4)),  # 9: 1v3, 2v6, 4v5
+    ((0, 2), (1, 4), (3, 5)),  # 10: 1v3, 2v5, 4v6
+    ((0, 3), (1, 2), (4, 5)),  # 11: 1v4, 2v3, 5v6
+    ((0, 2), (1, 3), (4, 5)),  # 12: 1v3, 2v4, 5v6
+    ((0, 1), (2, 5), (3, 4)),  # 13: 1v2, 3v6, 4v5
+    ((0, 1), (2, 4), (3, 5)),  # 14: 1v2, 3v5, 4v6
+    ((0, 1), (2, 3), (4, 5)),  # 15: 1v2, 3v4, 5v6
+)
+
+
 def find_swiss_pairings(unpaired_teams, history):
     if not unpaired_teams:
         return []
+    if len(unpaired_teams) == 6:
+        for priority_row in VALVE_SIX_TEAM_SWISS_PRIORITIES:
+            candidate = [(unpaired_teams[i], unpaired_teams[j]) for i, j in priority_row]
+            if all(team_b.name not in history[team_a.name] for team_a, team_b in candidate):
+                return candidate
+        return None
     team_a = unpaired_teams[0]
     for i in range(len(unpaired_teams) - 1, 0, -1):
         team_b = unpaired_teams[i]
@@ -1462,7 +1490,13 @@ def simulate_swiss_stage(teams, series_format, threshold, iters, probability_loo
 
 
 def bracket_simulation_payload(request):
-    from config import MC_ITERATIONS, MC_THRESHOLD, SWISS_STAGE_ITERATIONS, SWISS_VETO_ITERATIONS
+    from config import (
+        MC_ITERATIONS,
+        MC_THRESHOLD,
+        SWISS_LOWER_SEED_STARTS_VETO_PROB,
+        SWISS_STAGE_ITERATIONS,
+        SWISS_VETO_ITERATIONS,
+    )
     from model.predict import SeriesPredictionCache, calculate_expected_series_win
 
     raw_teams = request.get("teams", [])
@@ -1508,6 +1542,13 @@ def bracket_simulation_payload(request):
     def probability_lookup(team_a, team_b, match_format):
         key = (team_a, team_b, match_format)
         if key not in matchup_cache:
+            extra_kwargs = {}
+            if team_count == 16:
+                extra_kwargs["major_rules"] = True
+                lower_starts_prob = SWISS_LOWER_SEED_STARTS_VETO_PROB.get(match_format)
+                if lower_starts_prob is not None:
+                    # In Swiss pairings, team_a is always the higher seed.
+                    extra_kwargs["team_a_starts_veto_prob"] = 1.0 - float(lower_starts_prob)
             result = calculate_expected_series_win(
                 team_a,
                 team_b,
@@ -1516,6 +1557,7 @@ def bracket_simulation_payload(request):
                 iters=veto_iters,
                 starts_veto=None,
                 cache=prediction_cache,
+                **extra_kwargs,
             )
             matchup_cache[key] = float(result["expected_win_prob"])
         return matchup_cache[key]
@@ -1690,11 +1732,83 @@ def _liquipedia_round_one_seeds(soup, db_names, event_aliases=None):
             raise ValueError(f"Found {len(team_rows)} teams in the Swiss table. Only 16-team Swiss stages are supported.")
         opening_matches = [(cells[1], cells[6]) for cells in team_rows[:8]]
 
+    def _extract_seed_ranks():
+        # 1. Check table.swisstable for an explicit Seed column or pre-match seed order.
+        swiss_table = soup.select_one("table.swisstable")
+        if swiss_table is not None:
+            all_rows = swiss_table.find_all("tr")
+            if len(all_rows) >= 17:
+                headers = [
+                    cell.get_text(" ", strip=True).casefold()
+                    for cell in all_rows[0].find_all(["th", "td"], recursive=False)
+                ]
+                seed_col = next((i for i, h in enumerate(headers) if "seed" in h), None)
+                team_col = next((i for i, h in enumerate(headers) if "team" in h), 1)
+                wl_col = next(
+                    (i for i, h in enumerate(headers) if h in {"w-l", "w–l", "record", "score", "matches"}),
+                    None,
+                )
+                data_rows = [
+                    row.find_all(["th", "td"], recursive=False)
+                    for row in all_rows[1:]
+                ]
+                data_rows = [cells for cells in data_rows if len(cells) > max(team_col, seed_col or 0)]
+                if len(data_rows) == 16:
+                    if seed_col is not None:
+                        ranks = {}
+                        for cells in data_rows:
+                            seed_match = re.search(r"\d+", cells[seed_col].get_text(" ", strip=True))
+                            team_name = resolve_team(cells[team_col])
+                            if seed_match and team_name:
+                                ranks[team_name.casefold()] = int(seed_match.group(0))
+                        if len(ranks) == 16 and len(set(ranks.values())) == 16:
+                            return ranks
+                    unplayed = True
+                    if wl_col is not None:
+                        for cells in data_rows:
+                            wl_text = cells[wl_col].get_text(" ", strip=True)
+                            if wl_text and wl_text not in {"0-0", "0–0", "-", "—"}:
+                                unplayed = False
+                                break
+                    if unplayed and seed_col is None and wl_col is not None:
+                        ranks = {}
+                        for idx, cells in enumerate(data_rows, start=1):
+                            team_name = resolve_team(cells[team_col])
+                            if team_name:
+                                ranks[team_name.casefold()] = idx
+                        if len(ranks) == 16:
+                            return ranks
+
+        # 2. Fallback: Participants .teamcard blocks (Liquipedia lists participants in seed order).
+        teamcards = soup.select(".teamcard")
+        if len(teamcards) == 16:
+            ranks = {}
+            for idx, card in enumerate(teamcards, start=1):
+                header = card.select_one("center") or card
+                team_name = resolve_team(header)
+                if team_name:
+                    ranks[team_name.casefold()] = idx
+            if len(ranks) == 16:
+                return ranks
+        return {}
+
     # The simulator pairs seed 1 with 9, seed 2 with 10, and so on.
     pairs = [(resolve_team(left), resolve_team(right)) for left, right in opening_matches]
-    seeds = [left for left, _ in pairs] + [right for _, right in pairs]
-    if any(not name for name in seeds):
+    if any(not left or not right for left, right in pairs):
         raise ValueError("The Liquipedia Round 1 matchups are incomplete. All 16 teams are required.")
+
+    seed_ranks = _extract_seed_ranks()
+    if seed_ranks and all(
+        left.casefold() in seed_ranks and right.casefold() in seed_ranks
+        for left, right in pairs
+    ):
+        oriented_pairs = [
+            (left, right) if seed_ranks[left.casefold()] <= seed_ranks[right.casefold()] else (right, left)
+            for left, right in pairs
+        ]
+        pairs = sorted(oriented_pairs, key=lambda pair: seed_ranks[pair[0].casefold()])
+
+    seeds = [left for left, _ in pairs] + [right for _, right in pairs]
     if len({name.casefold() for name in seeds}) != 16:
         raise ValueError("The Liquipedia Round 1 matchups must contain 16 distinct teams.")
     return seeds
