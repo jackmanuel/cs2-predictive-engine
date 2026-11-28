@@ -283,3 +283,22 @@ def test_import_reorders_matchlist_using_participant_teamcards():
     soup = BeautifulSoup(teamcards + matchlist("Round 1 Matches", r1_matches), "html.parser")
 
     assert dashboard_server._liquipedia_round_one_seeds(soup, set()) == seeds
+
+
+def test_import_reorders_matchlist_using_modern_standings_swiss_table():
+    seeds = [f"Seed {i}" for i in range(1, 17)]
+    schedule_order = [0, 6, 1, 5, 2, 3, 4, 7]
+    r1_matches = [(seeds[i], seeds[i + 8]) for i in schedule_order]
+    rows = "".join(
+        f'<tr><td>{i}</td><td><span class="team-template-text">{seeds[i - 1]}</span></td><td>0 - 0</td><td>0 - 0</td><td>0</td></tr>'
+        for i in range(1, 17)
+    )
+    html = (
+        '<div class="table2 standings-swiss"><table class="table2__table">'
+        f"<tr><th>#</th><th>Participant</th><th>Match</th><th>Round</th><th>BH</th></tr>{rows}"
+        "</table></div>"
+        + matchlist("Round 1 Matches", r1_matches)
+    )
+    soup = BeautifulSoup(html, "html.parser")
+
+    assert dashboard_server._liquipedia_round_one_seeds(soup, set()) == seeds

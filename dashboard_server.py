@@ -1732,9 +1732,21 @@ def _liquipedia_round_one_seeds(soup, db_names, event_aliases=None):
             raise ValueError(f"Found {len(team_rows)} teams in the Swiss table. Only 16-team Swiss stages are supported.")
         opening_matches = [(cells[1], cells[6]) for cells in team_rows[:8]]
 
+    def _record_seed_rank(ranks, cell, rank):
+        resolved = resolve_team(cell)
+        if not resolved:
+            return False
+        ranks[resolved.casefold()] = rank
+        aria = (cell.get("aria-label") or "").strip()
+        if aria:
+            aria_resolved = db_by_name.get(normalize(aria), aria)
+            ranks.setdefault(aria_resolved.casefold(), rank)
+            ranks.setdefault(aria.casefold(), rank)
+        return True
+
     def _extract_seed_ranks():
-        # 1. Check table.swisstable for an explicit Seed column or pre-match seed order.
-        swiss_table = soup.select_one("table.swisstable")
+        # 1. Check modern (.standings-swiss table) or legacy (table.swisstable) Swiss standings table.
+        swiss_table = soup.select_one(".standings-swiss table, table.swisstable")
         if swiss_table is not None:
             all_rows = swiss_table.find_all("tr")
             if len(all_rows) >= 17:
@@ -1743,9 +1755,16 @@ def _liquipedia_round_one_seeds(soup, db_names, event_aliases=None):
                     for cell in all_rows[0].find_all(["th", "td"], recursive=False)
                 ]
                 seed_col = next((i for i, h in enumerate(headers) if "seed" in h), None)
-                team_col = next((i for i, h in enumerate(headers) if "team" in h), 1)
+                team_col = next(
+                    (i for i, h in enumerate(headers) if "team" in h or "participant" in h),
+                    1,
+                )
                 wl_col = next(
-                    (i for i, h in enumerate(headers) if h in {"w-l", "w–l", "record", "score", "matches"}),
+                    (
+                        i
+                        for i, h in enumerate(headers)
+                        if h in {"w-l", "w–l", "record", "score", "match", "matches"}
+                    ),
                     None,
                 )
                 data_rows = [
@@ -1756,39 +1775,39 @@ def _liquipedia_round_one_seeds(soup, db_names, event_aliases=None):
                 if len(data_rows) == 16:
                     if seed_col is not None:
                         ranks = {}
+                        seen_seeds = set()
                         for cells in data_rows:
                             seed_match = re.search(r"\d+", cells[seed_col].get_text(" ", strip=True))
-                            team_name = resolve_team(cells[team_col])
-                            if seed_match and team_name:
-                                ranks[team_name.casefold()] = int(seed_match.group(0))
-                        if len(ranks) == 16 and len(set(ranks.values())) == 16:
+                            if seed_match and _record_seed_rank(ranks, cells[team_col], int(seed_match.group(0))):
+                                seen_seeds.add(int(seed_match.group(0)))
+                        if len(seen_seeds) == 16:
                             return ranks
                     unplayed = True
                     if wl_col is not None:
                         for cells in data_rows:
-                            wl_text = cells[wl_col].get_text(" ", strip=True)
+                            wl_text = re.sub(r"\s+", "", cells[wl_col].get_text(" ", strip=True))
                             if wl_text and wl_text not in {"0-0", "0–0", "-", "—"}:
                                 unplayed = False
                                 break
                     if unplayed and seed_col is None and wl_col is not None:
                         ranks = {}
+                        matched = 0
                         for idx, cells in enumerate(data_rows, start=1):
-                            team_name = resolve_team(cells[team_col])
-                            if team_name:
-                                ranks[team_name.casefold()] = idx
-                        if len(ranks) == 16:
+                            if _record_seed_rank(ranks, cells[team_col], idx):
+                                matched += 1
+                        if matched == 16:
                             return ranks
 
         # 2. Fallback: Participants .teamcard blocks (Liquipedia lists participants in seed order).
         teamcards = soup.select(".teamcard")
         if len(teamcards) == 16:
             ranks = {}
+            matched = 0
             for idx, card in enumerate(teamcards, start=1):
                 header = card.select_one("center") or card
-                team_name = resolve_team(header)
-                if team_name:
-                    ranks[team_name.casefold()] = idx
-            if len(ranks) == 16:
+                if _record_seed_rank(ranks, header, idx):
+                    matched += 1
+            if matched == 16:
                 return ranks
         return {}
 
