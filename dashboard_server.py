@@ -1552,7 +1552,11 @@ def bracket_simulation_payload(request):
         request.get("veto_iters", legacy_iters), veto_default, minimum=100, maximum=25000
     )
     threshold = parse_probability(request.get("threshold"), MC_THRESHOLD)
-    prediction_cache = SeriesPredictionCache(get_playground_predictor_context())
+    predictor_context = get_playground_predictor_context()
+    unmatched_teams = unmatched_bracket_teams(predictor_context, teams)
+    if unmatched_teams:
+        print(f"[Bracket Simulator] Warning: no match history for {', '.join(unmatched_teams)}")
+    prediction_cache = SeriesPredictionCache(predictor_context)
     matchup_cache = {}
 
     def probability_lookup(team_a, team_b, match_format):
@@ -1650,8 +1654,31 @@ def bracket_simulation_payload(request):
         "champion_probabilities": champion_probabilities,
         "pickem_optimization": pickem_optimization,
         "matchup_count": len(matchup_cache),
+        "unmatched_teams": unmatched_teams,
+        "warning": unmatched_teams_warning(unmatched_teams),
         "code_commit": get_latest_git_commit(),
     }, HTTPStatus.OK
+
+
+def unmatched_bracket_teams(predictor_context, teams):
+    """Returns entered teams that have no map history, so the model can only guess."""
+    from model.predict import normalize_name
+
+    histories = getattr(predictor_context, "gen_histories", None)
+    if not isinstance(histories, dict):
+        return []
+    return [team for team in teams if not histories.get(normalize_name(team))]
+
+
+def unmatched_teams_warning(unmatched_teams):
+    if not unmatched_teams:
+        return None
+    noun = "team has" if len(unmatched_teams) == 1 else "teams have"
+    return (
+        f"{len(unmatched_teams)} {noun} no match history: {', '.join(unmatched_teams)}. "
+        "Their odds are unreliable. Check the spelling against HLTV, or add an alias "
+        "in data/liquipedia_team_aliases.csv."
+    )
 
 
 def _load_liquipedia_event_aliases(event_url):
@@ -1675,24 +1702,47 @@ def _load_liquipedia_event_aliases(event_url):
     return aliases
 
 
-def _liquipedia_round_one_seeds(soup, db_names, event_aliases=None):
-    def normalize(name):
-        words = re.sub(r"[^A-Z0-9\s]", "", name.upper()).split()
-        noise = {"TEAM", "ESPORTS", "GAMING", "CLUB", "SQUAD", "GAMERS", "ORGANIZATION", "CLAN"}
-        return "".join(word for word in words if word not in noise)
+def _normalize_liquipedia_team(name):
+    words = re.sub(r"[^A-Z0-9\s]", "", name.upper()).split()
+    noise = {"TEAM", "ESPORTS", "GAMING", "CLUB", "SQUAD", "GAMERS", "ORGANIZATION", "CLAN"}
+    return "".join(word for word in words if word not in noise)
 
+
+# Liquipedia display names or page titles keyed by their normalized form, mapped to HLTV names.
+LIQUIPEDIA_GLOBAL_ALIASES = {
+    "100T": "100 Thieves",
+    # Liquipedia lists 1win as "1w Team" (displayed as "1W"); HLTV keeps "1win".
+    "1W": "1win",
+    "CW": "Chinggis Warriors",
+    "EF": "Eternal Fire",
+    "FLY": "FlyQuest",
+    "LVG": "Lynn Vision",
+    "MONGOLZ": "The MongolZ",
+    "NAVI": "Natus Vincere",
+    "NIP": "Ninjas in Pyjamas",
+}
+
+
+def _canonicalize_cached_teams(event_url, teams):
+    """Re-applies the current aliases to cached teams so alias fixes reach older imports."""
+    try:
+        event_aliases = _load_liquipedia_event_aliases(event_url)
+    except (OSError, ValueError):
+        event_aliases = {}
+    normalize = _normalize_liquipedia_team
+    event_aliases = {normalize(alias): name for alias, name in event_aliases.items()}
+    resolved = [
+        event_aliases.get(normalize(team)) or LIQUIPEDIA_GLOBAL_ALIASES.get(normalize(team)) or team
+        for team in teams
+    ]
+    return resolved if _valid_swiss_teams(resolved) else teams
+
+
+def _liquipedia_round_one_seeds(soup, db_names, event_aliases=None):
+    normalize = _normalize_liquipedia_team
     db_by_name = {normalize(name): name for name in sorted(db_names)}
     event_aliases = {normalize(alias): name for alias, name in (event_aliases or {}).items()}
-    aliases = {
-        "100T": "100 Thieves",
-        "CW": "Chinggis Warriors",
-        "EF": "Eternal Fire",
-        "FLY": "FlyQuest",
-        "LVG": "Lynn Vision",
-        "MONGOLZ": "The MongolZ",
-        "NAVI": "Natus Vincere",
-        "NIP": "Ninjas in Pyjamas",
-    }
+    aliases = LIQUIPEDIA_GLOBAL_ALIASES
 
     def resolve_team(cell):
         # The matchlist often displays an abbreviation while the team link has the full name.
@@ -2023,7 +2073,7 @@ def liquipedia_event_teams_payload(request):
             )
         if cached_teams is not None:
             return {
-                "teams": cached_teams,
+                "teams": _canonicalize_cached_teams(event_url, cached_teams),
                 "saved_links": saved_links,
                 "cached_links": [link for link in saved_links if link in matchups],
                 "cached": True,

@@ -274,6 +274,7 @@
                     <div class="bracket-board-heading">
                         <h2>Single Elimination Bracket</h2>
                         <p id="bracket-summary">Enter teams in bracket order, then run a simulation.</p>
+                        <div id="bracket-unmatched-warning" class="bracket-hltv-error is-hidden" role="alert" hidden></div>
                     </div>
                     <div class="bracket-board" id="bracket-board">
                     </div>
@@ -1473,9 +1474,17 @@
             `;
         }
 
+        function showBracketWarning(message = "") {
+            const warning = document.getElementById("bracket-unmatched-warning");
+            warning.textContent = message || "";
+            warning.hidden = !message;
+            warning.classList.toggle("is-hidden", !message);
+        }
+
         function renderBracket(data) {
             bracketLastTeams = data.teams || bracketLastTeams;
             bracketLastResult = data;
+            showBracketWarning(data.warning);
             if (data.format === 16) {
                 const matchType = data.settings.bo3_only ? "BO3-only matches" : "dynamic BO1/BO3 matches";
                 const { swiss_iterations, veto_iterations } = data.settings;
@@ -2314,6 +2323,7 @@
             }
             bracketLastTeams = body.teams;
             board.classList.add("is-running");
+            showBracketWarning();
             document.getElementById("bracket-summary").textContent = "Simulating bracket...";
             try {
                 const response = await fetch("/api/bracket/simulate", {

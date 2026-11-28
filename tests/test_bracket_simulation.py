@@ -48,6 +48,22 @@ def test_six_team_bracket_gives_top_byes_and_normalized_winners(monkeypatch):
     assert payload["rounds"][2]["matches"][0]["format"] == "bo5"
     assert "bo5" in formats_seen
     assert round(sum(item["probability"] for item in payload["champion_probabilities"]), 8) == 1
+    assert payload["unmatched_teams"] == []
+    assert payload["warning"] is None
+
+
+def test_bracket_warns_about_teams_without_match_history(monkeypatch):
+    ctx = type("Ctx", (), {"gen_histories": {"1WIN": [object()], "ALPHA": [object()], "BRAVO": [object()]}})()
+    monkeypatch.setattr(dashboard_server, "get_playground_predictor_context", lambda: ctx)
+    monkeypatch.setattr(model.predict, "calculate_expected_series_win", lambda *a, **k: {"expected_win_prob": 0.5})
+
+    payload, status = dashboard_server.bracket_simulation_payload(
+        {"format": "4", "teams": ["1win", "1w Team", "Alpha", "bravo"], "iters": 100}
+    )
+
+    assert status == HTTPStatus.OK
+    assert payload["unmatched_teams"] == ["1w Team"]
+    assert "1 team has no match history: 1w Team" in payload["warning"]
 
 
 def test_bracket_defaults_grand_final_to_bo5(monkeypatch):

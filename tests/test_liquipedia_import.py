@@ -212,6 +212,26 @@ def test_local_aliases_only_apply_to_the_configured_event(event_alias_file):
     assert dashboard_server._load_liquipedia_event_aliases(f"{SINGAPORE_URL}_Qualifiers/Stage_1") == {}
 
 
+@pytest.mark.parametrize("label", ['<a title="1w Team">1W</a>', '<a title="1w Team">The One</a>', "1W"])
+def test_import_maps_liquipedia_1w_team_to_hltv_1win(label):
+    teams = [f"Team {seed}" for seed in range(1, 16)]
+    soup = BeautifulSoup(matchlist("Round 1 Matches", zip([label, *teams[:7]], teams[7:])), "html.parser")
+
+    assert dashboard_server._liquipedia_round_one_seeds(soup, {"1win"})[0] == "1win"
+
+
+def test_cached_matchups_pick_up_alias_fixes(event_alias_file, saved_links_path):
+    stage_two = SINGAPORE_STAGE_URLS[1]
+    stale_teams = ["1w Team", *(f"Team {seed}" for seed in range(2, 17))]
+    dashboard_server.save_liquipedia_link(stage_two, teams=stale_teams)
+
+    payload, status = dashboard_server.liquipedia_event_teams_payload({"url": stage_two})
+
+    assert status == HTTPStatus.OK
+    assert payload["cached"] is True
+    assert payload["teams"] == ["1win", *stale_teams[1:]]
+
+
 @pytest.mark.parametrize(
     ("matches", "error"),
     [
