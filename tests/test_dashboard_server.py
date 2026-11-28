@@ -2,6 +2,7 @@ import threading
 from http.server import ThreadingHTTPServer
 from urllib.request import urlopen
 
+import dashboard_server
 from dashboard_server import DashboardHandler, render_team_placeholder_svg
 
 
@@ -42,3 +43,28 @@ def test_dashboard_serves_dynamic_team_placeholder_svg_and_favicon():
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_dashboard_html_injects_code_commit_and_pickem_share_controls(monkeypatch):
+    import io
+    from email.message import Message
+
+    monkeypatch.setattr(dashboard_server, "get_latest_git_commit", lambda: "abc1234")
+    monkeypatch.setattr(dashboard_server, "latest_prediction_report", lambda: None)
+
+    handler = dashboard_server.DashboardHandler.__new__(dashboard_server.DashboardHandler)
+    handler.wfile = io.BytesIO()
+    handler._headers_buffer = []
+    handler.request_version = "HTTP/1.1"
+    handler.server_version = "Test"
+    handler.sys_version = "Test"
+    handler.send_response = lambda code: None
+    handler.send_header = lambda k, v: None
+    handler.end_headers = lambda: None
+
+    handler.serve_dashboard()
+    html = handler.wfile.getvalue().decode("utf-8")
+    assert 'data-code-commit="abc1234"' in html
+    assert "bracket-pickem-share" in html
+    assert "pickem-share-modal" in html
+    assert "generatePickemSharePng" in html

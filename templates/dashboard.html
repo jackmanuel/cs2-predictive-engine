@@ -201,7 +201,7 @@
                 </div>
             </section>
 
-            <section class="bracket-grid tab-panel" id="bracket-panel">
+            <section class="bracket-grid tab-panel" id="bracket-panel" data-code-commit="">
                 <form class="panel bracket-form" id="bracket-form">
                     <div class="panel-heading">
                         <div>
@@ -341,6 +341,29 @@
 
             </section>
         </main>
+    </div>
+
+    <div class="pickem-share-modal is-hidden" id="pickem-share-modal" role="dialog" aria-modal="true" aria-labelledby="pickem-share-modal-title" hidden>
+        <div class="pickem-share-backdrop" id="pickem-share-backdrop"></div>
+        <div class="pickem-share-dialog">
+            <div class="pickem-share-dialog-header">
+                <div>
+                    <h3 id="pickem-share-modal-title">Share Pick'em Results</h3>
+                    <p class="subtle">Copy to paste into chat, or download as a PNG image.</p>
+                </div>
+                <button class="icon-button pickem-share-close" id="pickem-share-close" type="button" aria-label="Close share dialog">&times;</button>
+            </div>
+            <div class="pickem-share-preview-wrap">
+                <img id="pickem-share-preview" alt="Shareable 16-team Swiss Pick'em results card">
+            </div>
+            <div class="pickem-share-dialog-footer">
+                <span class="subtle" id="pickem-share-status" role="status"></span>
+                <div class="button-row">
+                    <button class="secondary-button" id="pickem-share-copy" type="button">Copy Image</button>
+                    <button class="primary-button" id="pickem-share-download" type="button">Download PNG</button>
+                </div>
+            </div>
+        </div>
     </div>
 
     <script>
@@ -559,6 +582,7 @@
         let bracketDefaults = {};
         let bracketLastTeams = [];
         let bracketLastResult = null;
+        let bracketLastEventLabel = "";
         let bracketExpandedCards = new Set();
         let swissExpandedRecords = new Set();
 
@@ -1245,9 +1269,19 @@
                                                 <h4>Pick 'ems Strategy Optimizer</h4>
                                                 <span class="subtle">Co-optimized to maximize the probability of achieving 5+ correct picks</span>
                                             </div>
-                                            <div class="pickem-probability-badge">
-                                                <span class="probability-value">${pct(bracketLastResult.pickem_optimization.success_probability)}</span>
-                                                <span class="probability-label">Chance of 5+ Correct</span>
+                                            <div class="pickem-header-actions">
+                                                <button class="secondary-button pickem-share-button" id="bracket-pickem-share" type="button" title="Generate a shareable PNG of these Pick'em results">
+                                                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                        <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+                                                        <circle cx="8.5" cy="8.5" r="1.5"></circle>
+                                                        <polyline points="21 15 16 10 5 21"></polyline>
+                                                    </svg>
+                                                    <span>Share PNG</span>
+                                                </button>
+                                                <div class="pickem-probability-badge">
+                                                    <span class="probability-value">${pct(bracketLastResult.pickem_optimization.success_probability)}</span>
+                                                    <span class="probability-label">Chance of 5+ Correct</span>
+                                                </div>
                                             </div>
                                         </div>
                                         
@@ -1681,6 +1715,7 @@
                 }
 
                 bracketLastTeams = data.teams;
+                bracketLastEventLabel = liquipediaLinkOptions(url)[0]?.[1] || "";
                 const bo3OnlyInput = document.getElementById("bracket-bo3-only");
                 if (bo3OnlyInput) {
                     const stageMatch = url.replace(/\/+$/, "").match(/\/Stage_([1-3])$/i);
@@ -1718,6 +1753,7 @@
         document.getElementById("bracket-clear").addEventListener("click", () => {
             bracketLastTeams = [];
             bracketLastResult = null;
+            bracketLastEventLabel = "";
             bracketExpandedCards = new Set();
             swissExpandedRecords = new Set();
             
@@ -1734,7 +1770,496 @@
             document.getElementById("bracket-board").classList.remove("is-running");
             renderEditableBracket();
         });
+        let pickemShareBlob = null;
+        let pickemShareUrl = null;
+        let pickemShareFilename = "cs2-major-pickems.png";
+
+        function drawRoundedRect(ctx, x, y, width, height, radius) {
+            const r = Math.min(radius, width / 2, height / 2);
+            ctx.beginPath();
+            ctx.moveTo(x + r, y);
+            ctx.arcTo(x + width, y, x + width, y + height, r);
+            ctx.arcTo(x + width, y + height, x, y + height, r);
+            ctx.arcTo(x, y + height, x, y, r);
+            ctx.arcTo(x, y, x + width, y, r);
+            ctx.closePath();
+        }
+
+        function fitCanvasText(ctx, text, maxWidth) {
+            const str = String(text ?? "");
+            if (ctx.measureText(str).width <= maxWidth) return str;
+            let trimmed = str;
+            while (trimmed.length > 1 && ctx.measureText(`${trimmed}\u2026`).width > maxWidth) {
+                trimmed = trimmed.slice(0, -1);
+            }
+            return `${trimmed}\u2026`;
+        }
+
+        function teamMonogram(name) {
+            const cleaned = String(name ?? "").trim();
+            if (!cleaned) return "?";
+            const words = cleaned.split(/\s+/).filter(Boolean);
+            if (words.length >= 2) {
+                return (words[0][0] + words[1][0]).toUpperCase();
+            }
+            if (cleaned.length <= 3) return cleaned.toUpperCase();
+            return cleaned.slice(0, 2).toUpperCase();
+        }
+
+        function formatShareTimestamp(date) {
+            const pad = value => String(value).padStart(2, "0");
+            return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+        }
+
+        function formatShareFilenameTimestamp(date) {
+            const pad = value => String(value).padStart(2, "0");
+            return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+        }
+
+        function pickemRecordProb(team, recordKey, swissIterations) {
+            const entry = (bracketLastResult?.champion_probabilities || []).find(item => item.team === team);
+            const count = entry?.records?.[recordKey] || 0;
+            return swissIterations ? count / swissIterations : 0;
+        }
+
+        async function generatePickemSharePng() {
+            const pickem = bracketLastResult?.pickem_optimization;
+            if (!pickem) return null;
+
+            const width = 1200;
+            const height = 820;
+            const canvas = document.createElement("canvas");
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext("2d");
+            const fontStack = 'Inter, "Segoe UI", system-ui, -apple-system, sans-serif';
+
+            const now = new Date();
+            const timestampText = formatShareTimestamp(now);
+            const codeCommit = bracketLastResult?.code_commit
+                || document.getElementById("bracket-panel")?.dataset.codeCommit
+                || "unknown";
+            const swissIterations = bracketLastResult?.settings?.swiss_iterations || 10000;
+            const bo3Only = Boolean(bracketLastResult?.settings?.bo3_only);
+            const teams = bracketLastResult?.teams || bracketLastTeams || [];
+            const seedByTeam = new Map(teams.map((name, idx) => [String(name).toLowerCase(), idx + 1]));
+
+            // Base background gradient
+            const bgGrad = ctx.createLinearGradient(0, 0, width, height);
+            bgGrad.addColorStop(0, "#080c12");
+            bgGrad.addColorStop(0.5, "#0e1520");
+            bgGrad.addColorStop(1, "#090e15");
+            ctx.fillStyle = bgGrad;
+            ctx.fillRect(0, 0, width, height);
+
+            // Ambient corner glows
+            const cyanGlow = ctx.createRadialGradient(180, 90, 20, 180, 90, 420);
+            cyanGlow.addColorStop(0, "rgba(0, 229, 255, 0.09)");
+            cyanGlow.addColorStop(1, "rgba(0, 229, 255, 0)");
+            ctx.fillStyle = cyanGlow;
+            ctx.fillRect(0, 0, width, height);
+
+            const emeraldGlow = ctx.createRadialGradient(1020, 120, 20, 1020, 120, 440);
+            emeraldGlow.addColorStop(0, "rgba(101, 209, 180, 0.11)");
+            emeraldGlow.addColorStop(1, "rgba(101, 209, 180, 0)");
+            ctx.fillStyle = emeraldGlow;
+            ctx.fillRect(0, 0, width, height);
+
+            const bottomGlow = ctx.createRadialGradient(600, 740, 40, 600, 740, 560);
+            bottomGlow.addColorStop(0, "rgba(56, 239, 125, 0.05)");
+            bottomGlow.addColorStop(1, "rgba(56, 239, 125, 0)");
+            ctx.fillStyle = bottomGlow;
+            ctx.fillRect(0, 0, width, height);
+
+            // Subtle geometric dot grid
+            ctx.fillStyle = "rgba(255, 255, 255, 0.028)";
+            for (let gx = 24; gx < width; gx += 32) {
+                for (let gy = 24; gy < height; gy += 32) {
+                    ctx.fillRect(gx, gy, 1.5, 1.5);
+                }
+            }
+
+            // Outer frame card
+            const cardX = 32;
+            const cardY = 26;
+            const cardW = width - 64;
+            const cardH = height - 56;
+            drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 18);
+            ctx.fillStyle = "rgba(17, 24, 34, 0.86)";
+            ctx.fill();
+            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.09)";
+            ctx.stroke();
+
+            // Clipped top accent stripe
+            ctx.save();
+            drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 18);
+            ctx.clip();
+            const topBarGrad = ctx.createLinearGradient(cardX, 0, cardX + cardW, 0);
+            topBarGrad.addColorStop(0, "#00e5ff");
+            topBarGrad.addColorStop(0.45, "#65d1b4");
+            topBarGrad.addColorStop(0.75, "#38ef7d");
+            topBarGrad.addColorStop(1, "#f4c95d");
+            ctx.fillStyle = topBarGrad;
+            ctx.fillRect(cardX, cardY, cardW, 4);
+            ctx.restore();
+
+            // Header Left
+            const padX = 62;
+            ctx.textBaseline = "alphabetic";
+            ctx.font = `800 12px ${fontStack}`;
+            ctx.fillStyle = "#65d1b4";
+            ctx.fillText("CS2 PREDICTIVE ENGINE  \u2022  MAJOR SWISS PICK'EMS", padX, 72);
+
+            const titleText = bracketLastEventLabel || "16-Team Swiss Pick'ems";
+            ctx.font = `800 34px ${fontStack}`;
+            ctx.fillStyle = "#f0f6fc";
+            ctx.fillText(fitCanvasText(ctx, titleText, 760), padX, 114);
+
+            const matchModeLabel = bo3Only ? "BO3-only matches" : "BO1 / BO3 Major rules";
+            ctx.font = `500 15px ${fontStack}`;
+            ctx.fillStyle = "#94a3ad";
+            ctx.fillText(`Co-optimized 10-pick portfolio  \u00b7  ${fmtNumber(swissIterations)} simulated brackets  \u00b7  ${matchModeLabel}`, padX, 144);
+
+            // Header Right: 5+ Correct Hero Badge
+            const heroW = 248;
+            const heroH = 92;
+            const heroX = cardX + cardW - 30 - heroW;
+            const heroY = 56;
+            drawRoundedRect(ctx, heroX, heroY, heroW, heroH, 12);
+            const heroGrad = ctx.createLinearGradient(heroX, heroY, heroX + heroW, heroY + heroH);
+            heroGrad.addColorStop(0, "rgba(101, 209, 180, 0.16)");
+            heroGrad.addColorStop(1, "rgba(0, 229, 255, 0.08)");
+            ctx.fillStyle = heroGrad;
+            ctx.fill();
+            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = "rgba(101, 209, 180, 0.38)";
+            ctx.stroke();
+
+            ctx.textAlign = "right";
+            ctx.font = `800 36px ${fontStack}`;
+            ctx.fillStyle = "#65d1b4";
+            ctx.fillText(pct(pickem.success_probability), heroX + heroW - 20, heroY + 52);
+
+            ctx.font = `700 11px ${fontStack}`;
+            ctx.fillStyle = "#b8c7d1";
+            ctx.fillText("CHANCE OF 5+ CORRECT", heroX + heroW - 20, heroY + 74);
+            ctx.textAlign = "left";
+
+            // Divider below header
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.07)";
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(padX, 174);
+            ctx.lineTo(cardX + cardW - 30, 174);
+            ctx.stroke();
+
+            // Helper to draw a section header
+            function drawSectionHeader(x, y, w, title, countLabel, accentColor) {
+                ctx.fillStyle = accentColor;
+                ctx.beginPath();
+                ctx.arc(x + 6, y - 5, 5, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.font = `800 14px ${fontStack}`;
+                ctx.fillStyle = "#eef4f8";
+                ctx.fillText(title, x + 20, y);
+
+                ctx.font = `700 11px ${fontStack}`;
+                const pillW = ctx.measureText(countLabel).width + 18;
+                const pillX = x + w - pillW;
+                const pillY = y - 16;
+                drawRoundedRect(ctx, pillX, pillY, pillW, 22, 6);
+                ctx.fillStyle = "rgba(255, 255, 255, 0.05)";
+                ctx.fill();
+                ctx.strokeStyle = "rgba(255, 255, 255, 0.1)";
+                ctx.lineWidth = 1;
+                ctx.stroke();
+
+                ctx.fillStyle = accentColor;
+                ctx.textAlign = "center";
+                ctx.fillText(countLabel, pillX + pillW / 2, y - 1);
+                ctx.textAlign = "left";
+            }
+
+            // Helper to draw a stacked wide team card (used for 3-0 and 0-3)
+            function drawWideTeamTile(x, y, w, h, team, prob, probLabel, accentColor, accentSoft, borderTint) {
+                drawRoundedRect(ctx, x, y, w, h, 10);
+                ctx.fillStyle = "rgba(11, 17, 25, 0.88)";
+                ctx.fill();
+                ctx.lineWidth = 1.2;
+                ctx.strokeStyle = borderTint;
+                ctx.stroke();
+
+                // Clipped left stripe + bottom progress bar
+                ctx.save();
+                drawRoundedRect(ctx, x, y, w, h, 10);
+                ctx.clip();
+                ctx.fillStyle = accentColor;
+                ctx.fillRect(x, y, 4, h);
+
+                ctx.fillStyle = "rgba(255, 255, 255, 0.05)";
+                ctx.fillRect(x, y + h - 3, w, 3);
+                ctx.fillStyle = accentColor;
+                ctx.fillRect(x, y + h - 3, Math.max(4, w * Math.min(1, Math.max(0, prob))), 3);
+                ctx.restore();
+
+                // Monogram square
+                const badgeX = x + 18;
+                const badgeY = y + (h - 42) / 2;
+                drawRoundedRect(ctx, badgeX, badgeY, 42, 42, 9);
+                ctx.fillStyle = accentSoft;
+                ctx.fill();
+                ctx.lineWidth = 1;
+                ctx.strokeStyle = borderTint;
+                ctx.stroke();
+
+                ctx.textAlign = "center";
+                ctx.font = `800 15px ${fontStack}`;
+                ctx.fillStyle = accentColor;
+                ctx.fillText(teamMonogram(team), badgeX + 21, badgeY + 26);
+                ctx.textAlign = "left";
+
+                // Team name + initial seed
+                const seed = seedByTeam.get(String(team).toLowerCase());
+                const textX = badgeX + 56;
+                const probBlockW = 112;
+                const maxNameW = w - (textX - x) - probBlockW - 14;
+                ctx.font = `700 20px ${fontStack}`;
+                ctx.fillStyle = "#eef4f8";
+                ctx.fillText(fitCanvasText(ctx, team, maxNameW), textX, y + 34);
+
+                ctx.font = `600 12px ${fontStack}`;
+                ctx.fillStyle = "#8899a6";
+                ctx.fillText(seed ? `Initial Seed #${seed}` : "Swiss Pick", textX, y + 54);
+
+                // Probability badge on right
+                const rightX = x + w - 18;
+                ctx.textAlign = "right";
+                ctx.font = `800 21px ${fontStack}`;
+                ctx.fillStyle = accentColor;
+                ctx.fillText(pct(prob), rightX, y + 35);
+
+                ctx.font = `700 10px ${fontStack}`;
+                ctx.fillStyle = "#7e8e9b";
+                ctx.fillText(probLabel, rightX, y + 53);
+                ctx.textAlign = "left";
+            }
+
+            // Top row: 3-0 (left) and 0-3 (right)
+            const contentW = cardX + cardW - 30 - padX;
+            const colGap = 28;
+            const halfW = (contentW - colGap) / 2;
+            const topSectionY = 212;
+
+            drawSectionHeader(padX, topSectionY, halfW, "3-0 UNDEFEATED", "2 PICKS", "#00e5ff");
+            (pickem.picks_3_0 || []).slice(0, 2).forEach((team, idx) => {
+                const prob30 = pickemRecordProb(team, "3-0", swissIterations);
+                drawWideTeamTile(
+                    padX,
+                    topSectionY + 18 + idx * 84,
+                    halfW,
+                    72,
+                    team,
+                    prob30,
+                    "3-0 CHANCE",
+                    "#00e5ff",
+                    "rgba(0, 229, 255, 0.12)",
+                    "rgba(0, 229, 255, 0.28)",
+                );
+            });
+
+            const rightColX = padX + halfW + colGap;
+            drawSectionHeader(rightColX, topSectionY, halfW, "0-3 WINLESS", "2 PICKS", "#ff6b6b");
+            (pickem.picks_0_3 || []).slice(0, 2).forEach((team, idx) => {
+                const prob03 = pickemRecordProb(team, "0-3", swissIterations);
+                drawWideTeamTile(
+                    rightColX,
+                    topSectionY + 18 + idx * 84,
+                    halfW,
+                    72,
+                    team,
+                    prob03,
+                    "0-3 CHANCE",
+                    "#ff7675",
+                    "rgba(255, 107, 107, 0.12)",
+                    "rgba(255, 107, 107, 0.28)",
+                );
+            });
+
+            // Bottom row: 3-1 or 3-2 Advance (6 picks in 3x2 grid)
+            const advSectionY = 428;
+            drawSectionHeader(padX, advSectionY, contentW, "3-1 OR 3-2 ADVANCE", "6 PICKS", "#38ef7d");
+
+            const advColGap = 22;
+            const advRowGap = 18;
+            const advTileW = (contentW - advColGap * 2) / 3;
+            const advTileH = 128;
+
+            (pickem.picks_qual || []).slice(0, 6).forEach((team, idx) => {
+                const col = idx % 3;
+                const row = Math.floor(idx / 3);
+                const tx = padX + col * (advTileW + advColGap);
+                const ty = advSectionY + 20 + row * (advTileH + advRowGap);
+                const prob31 = pickemRecordProb(team, "3-1", swissIterations);
+                const prob32 = pickemRecordProb(team, "3-2", swissIterations);
+                const probAdvancePick = prob31 + prob32;
+                const seed = seedByTeam.get(String(team).toLowerCase());
+
+                drawRoundedRect(ctx, tx, ty, advTileW, advTileH, 10);
+                ctx.fillStyle = "rgba(11, 17, 25, 0.88)";
+                ctx.fill();
+                ctx.lineWidth = 1.2;
+                ctx.strokeStyle = "rgba(56, 239, 125, 0.24)";
+                ctx.stroke();
+
+                ctx.save();
+                drawRoundedRect(ctx, tx, ty, advTileW, advTileH, 10);
+                ctx.clip();
+                ctx.fillStyle = "#38ef7d";
+                ctx.fillRect(tx, ty, 4, advTileH);
+                ctx.fillStyle = "rgba(255, 255, 255, 0.05)";
+                ctx.fillRect(tx, ty + advTileH - 3, advTileW, 3);
+                ctx.fillStyle = "#38ef7d";
+                ctx.fillRect(tx, ty + advTileH - 3, Math.max(4, advTileW * Math.min(1, Math.max(0, probAdvancePick))), 3);
+                ctx.restore();
+
+                // Monogram
+                const badgeX = tx + 16;
+                const badgeY = ty + 18;
+                drawRoundedRect(ctx, badgeX, badgeY, 38, 38, 8);
+                ctx.fillStyle = "rgba(56, 239, 125, 0.12)";
+                ctx.fill();
+                ctx.lineWidth = 1;
+                ctx.strokeStyle = "rgba(56, 239, 125, 0.28)";
+                ctx.stroke();
+
+                ctx.textAlign = "center";
+                ctx.font = `800 14px ${fontStack}`;
+                ctx.fillStyle = "#38ef7d";
+                ctx.fillText(teamMonogram(team), badgeX + 19, badgeY + 24);
+                ctx.textAlign = "left";
+
+                // Team Name + Seed
+                const nameX = badgeX + 50;
+                ctx.font = `700 19px ${fontStack}`;
+                ctx.fillStyle = "#eef4f8";
+                ctx.fillText(fitCanvasText(ctx, team, advTileW - (nameX - tx) - 16), nameX, ty + 35);
+
+                ctx.font = `600 12px ${fontStack}`;
+                ctx.fillStyle = "#8899a6";
+                ctx.fillText(seed ? `Initial Seed #${seed}` : "3-1 / 3-2 Advance", nameX, ty + 54);
+
+                // Subtle internal divider
+                ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.moveTo(tx + 16, ty + 73);
+                ctx.lineTo(tx + advTileW - 16, ty + 73);
+                ctx.stroke();
+
+                // Breakdown + 3-1/3-2 probability
+                ctx.font = `600 12px ${fontStack}`;
+                ctx.fillStyle = "#94a3ad";
+                ctx.fillText(`3-1: ${pct(prob31)}  \u00b7  3-2: ${pct(prob32)}`, tx + 16, ty + 101);
+
+                ctx.textAlign = "right";
+                ctx.font = `800 18px ${fontStack}`;
+                ctx.fillStyle = "#38ef7d";
+                ctx.fillText(pct(probAdvancePick), tx + advTileW - 16, ty + 102);
+                ctx.textAlign = "left";
+            });
+
+            // Super inconspicuous generation timestamp & commit watermark in bottom margin
+            ctx.textAlign = "right";
+            ctx.font = `500 10px ${fontStack}`;
+            ctx.fillStyle = "rgba(148, 163, 173, 0.24)";
+            ctx.fillText(`${timestampText} \u00b7 ${codeCommit}`, width - 34, height - 11);
+            ctx.textAlign = "left";
+
+            const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+            return { blob, filename: `cs2-major-pickems-${formatShareFilenameTimestamp(now)}.png` };
+        }
+
+        function closePickemShareModal() {
+            const modal = document.getElementById("pickem-share-modal");
+            if (!modal) return;
+            modal.hidden = true;
+            modal.classList.add("is-hidden");
+        }
+
+        async function openPickemShareModal() {
+            const modal = document.getElementById("pickem-share-modal");
+            const preview = document.getElementById("pickem-share-preview");
+            const statusEl = document.getElementById("pickem-share-status");
+            const copyBtn = document.getElementById("pickem-share-copy");
+            if (!modal || !preview) return;
+
+            const generated = await generatePickemSharePng();
+            if (!generated || !generated.blob) return;
+
+            if (pickemShareUrl) {
+                URL.revokeObjectURL(pickemShareUrl);
+            }
+            pickemShareBlob = generated.blob;
+            pickemShareFilename = generated.filename;
+            pickemShareUrl = URL.createObjectURL(generated.blob);
+            preview.src = pickemShareUrl;
+            statusEl.textContent = "";
+            copyBtn.textContent = "Copy Image";
+
+            modal.hidden = false;
+            modal.classList.remove("is-hidden");
+        }
+
+        document.getElementById("pickem-share-close").addEventListener("click", closePickemShareModal);
+        document.getElementById("pickem-share-backdrop").addEventListener("click", closePickemShareModal);
+        document.addEventListener("keydown", event => {
+            if (event.key === "Escape") {
+                const modal = document.getElementById("pickem-share-modal");
+                if (modal && !modal.hidden) closePickemShareModal();
+            }
+        });
+        document.getElementById("pickem-share-download").addEventListener("click", () => {
+            if (!pickemShareUrl) return;
+            const link = document.createElement("a");
+            link.href = pickemShareUrl;
+            link.download = pickemShareFilename;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            document.getElementById("pickem-share-status").textContent = `Downloaded ${pickemShareFilename}`;
+        });
+        document.getElementById("pickem-share-copy").addEventListener("click", async () => {
+            if (!pickemShareBlob) return;
+            const copyBtn = document.getElementById("pickem-share-copy");
+            const statusEl = document.getElementById("pickem-share-status");
+            if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
+                statusEl.textContent = "Clipboard copy unavailable here — use Download PNG or right-click the image.";
+                return;
+            }
+            try {
+                await navigator.clipboard.write([new ClipboardItem({ "image/png": pickemShareBlob })]);
+                copyBtn.textContent = "Copied!";
+                statusEl.textContent = "Copied PNG to clipboard.";
+                setTimeout(() => {
+                    copyBtn.textContent = "Copy Image";
+                }, 1800);
+            } catch {
+                statusEl.textContent = "Clipboard copy blocked — use Download PNG or right-click the image.";
+            }
+        });
+
+        document.getElementById("bracket-board").addEventListener("input", event => {
+            if (event.target.classList.contains("bracket-team-input")) {
+                bracketLastEventLabel = "";
+            }
+        });
         document.getElementById("bracket-board").addEventListener("click", event => {
+            if (event.target.closest("#bracket-pickem-share")) {
+                openPickemShareModal();
+                return;
+            }
             const swissCard = event.target.closest(".swiss-record-card.clickable");
             if (swissCard) {
                 const recordKey = swissCard.dataset.swissRecord;

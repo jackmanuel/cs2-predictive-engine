@@ -103,6 +103,7 @@ def test_sixteen_team_swiss_simulation(monkeypatch):
 
     assert status == HTTPStatus.OK
     assert payload["format"] == 16
+    assert payload["code_commit"] == dashboard_server.get_latest_git_commit()
     assert payload["settings"]["veto_iterations"] == 200
     assert payload["settings"]["swiss_iterations"] == 100
     assert payload["settings"]["iterations"] == 100
@@ -387,3 +388,14 @@ def test_bo3_veto_second_ban_order_differs_between_standard_and_major(monkeypatc
     ban_actors.clear()
     veto_sim.simulate_veto(stats_a, stats_b, series_format="bo3", major_rules=True)
     assert ban_actors == ["A", "B", "B", "A"]
+
+
+def test_get_latest_git_commit_returns_short_hash_and_handles_failure(monkeypatch):
+    commit = dashboard_server.get_latest_git_commit()
+    assert commit and commit != "unknown"
+
+    def raise_os_error(*args, **kwargs):
+        raise OSError("git unavailable")
+
+    monkeypatch.setattr(dashboard_server.subprocess, "run", raise_os_error)
+    assert dashboard_server.get_latest_git_commit() == "unknown"

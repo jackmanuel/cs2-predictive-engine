@@ -1489,6 +1489,22 @@ def simulate_swiss_stage(teams, series_format, threshold, iters, probability_loo
     return rounds, champion_probabilities, pickem_optimization
 
 
+def get_latest_git_commit():
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=True,
+        )
+        commit = result.stdout.strip()
+        return commit or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
 def bracket_simulation_payload(request):
     from config import (
         MC_ITERATIONS,
@@ -1634,6 +1650,7 @@ def bracket_simulation_payload(request):
         "champion_probabilities": champion_probabilities,
         "pickem_optimization": pickem_optimization,
         "matchup_count": len(matchup_cache),
+        "code_commit": get_latest_git_commit(),
     }, HTTPStatus.OK
 
 
@@ -2420,6 +2437,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         escaped_cached = escape_html(json.dumps(cached_links))
         html = html.replace('data-saved-links="[]"', f'data-saved-links="{escaped_links}"', 1)
         html = html.replace('data-cached-links="[]"', f'data-cached-links="{escaped_cached}"', 1)
+        html = html.replace('data-code-commit=""', f'data-code-commit="{escape_html(get_latest_git_commit())}"', 1)
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
