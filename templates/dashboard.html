@@ -1124,13 +1124,8 @@
 
             if (count === 16) {
                 board.classList.add("swiss-board");
-                
-                // Helper to get dynamic BO1/BO3 badge for Swiss matches
-                const getSwissBadge = (label, defaultFormat) => {
-                    const match = bracketResultByLabel(label);
-                    return match ? match.format : defaultFormat;
-                };
 
+                const roundOneFormat = document.getElementById("bracket-bo3-only").checked ? "BO3" : "BO1";
                 const swissIterations = bracketLastResult?.settings?.swiss_iterations;
 
                 // Helper to extract top teams sorted by probability of achieving a specific Swiss record
@@ -1354,7 +1349,7 @@
                                     const slotB = i - 1 + 8;
                                     const label = `Match ${i}`;
                                     const match = bracketResultByLabel(label);
-                                    const badge = getSwissBadge(label, "BO1");
+                                    const badge = match?.format ?? roundOneFormat;
                                     return bracketCard(label, badge, `${bracketInput(slotA, labels[slotA], previous, match)}${bracketInput(slotB, labels[slotB], previous, match)}`, match, { hideDetails: true });
                                 }).join("")}
                             </div>
@@ -1564,6 +1559,7 @@
         });
         document.getElementById("bracket-series-format").addEventListener("change", () => resetBracketResults());
         document.getElementById("bracket-grand-final-format").addEventListener("change", () => resetBracketResults());
+        document.getElementById("bracket-bo3-only").addEventListener("change", () => resetBracketResults());
         
         const liquipediaUrlInput = document.getElementById("bracket-liquipedia-url");
         const liquipediaFetchButton = document.getElementById("bracket-liquipedia-fetch");
@@ -2309,13 +2305,15 @@
             button.disabled = true;
             button.textContent = "Simulating...";
             const board = document.getElementById("bracket-board");
+            const formatInput = document.getElementById("bracket-format");
+            const bo3OnlyInput = document.getElementById("bracket-bo3-only");
             const body = {
-                format: document.getElementById("bracket-format").value,
+                format: formatInput.value,
                 series_format: document.getElementById("bracket-series-format").value,
                 grand_final_format: document.getElementById("bracket-grand-final-format").value,
                 veto_iters: document.getElementById("bracket-iters").value,
                 threshold: document.getElementById("bracket-threshold").value,
-                bo3_only: document.getElementById("bracket-bo3-only") ? document.getElementById("bracket-bo3-only").checked : false,
+                bo3_only: bo3OnlyInput.checked,
                 teams: collectBracketTeams(),
             };
             if (body.format === "16") {
@@ -2332,6 +2330,9 @@
                     body: JSON.stringify(body),
                 });
                 const raw = await response.text();
+                if (body.format === "16" && (formatInput.value !== body.format || bo3OnlyInput.checked !== body.bo3_only)) {
+                    return;
+                }
                 let data;
                 try {
                     data = JSON.parse(raw);
