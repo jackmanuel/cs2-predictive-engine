@@ -33,7 +33,7 @@ from pathlib import Path
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from config import HLTV_MATCHES_FILE
+from config import DATA_DIR, HLTV_MATCHES_FILE
 from ingestion.hltv_client import HLTVClient
 from processing.clean import (
     get_nonstandard_roster_exclusion_reason,
@@ -45,7 +45,7 @@ from processing.clean import (
 logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
 logger = logging.getLogger(__name__)
 
-DB_PATH = os.path.join("data", "shadow_ledger.db")
+DB_PATH = DATA_DIR / "shadow_ledger.db"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS model_versions (
