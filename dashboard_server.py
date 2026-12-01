@@ -5,6 +5,7 @@ import os
 import queue
 import random
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -1584,8 +1585,15 @@ def bracket_simulation_payload(request):
 
     bo3_only = bool(request.get("bo3_only", False))
     pickem_optimization = None
+    model_version = None
     swiss_iters = None
     if team_count == 16:
+        from evaluation.shadow_ledger import get_latest_version_id
+
+        try:
+            model_version = get_latest_version_id()
+        except (OSError, sqlite3.Error) as exc:
+            print(f"[Bracket Simulator] Could not look up the model version: {exc}")
         swiss_iters = parse_positive_int(
             request.get("swiss_iters", legacy_iters), SWISS_STAGE_ITERATIONS, minimum=100, maximum=25000
         )
@@ -1657,6 +1665,7 @@ def bracket_simulation_payload(request):
         "unmatched_teams": unmatched_teams,
         "warning": unmatched_teams_warning(unmatched_teams),
         "code_commit": get_latest_git_commit(),
+        "model_version": model_version,
     }, HTTPStatus.OK
 
 

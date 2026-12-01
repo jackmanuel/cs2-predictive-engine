@@ -2,6 +2,7 @@ from collections import Counter
 from http import HTTPStatus
 
 import dashboard_server
+import evaluation.shadow_ledger
 import model.predict
 from config import MC_ITERATIONS, SWISS_STAGE_ITERATIONS, SWISS_VETO_ITERATIONS
 from model import veto_sim
@@ -97,6 +98,7 @@ def test_bracket_defaults_grand_final_to_bo5(monkeypatch):
 
 def test_sixteen_team_swiss_simulation(monkeypatch):
     veto_iterations_seen = set()
+    model_version = "v_20261201_120000"
 
     def fake_series(team_a, team_b, **kwargs):
         veto_iterations_seen.add(kwargs["iters"])
@@ -105,6 +107,8 @@ def test_sixteen_team_swiss_simulation(monkeypatch):
 
     monkeypatch.setattr(dashboard_server, "get_playground_predictor_context", lambda: object())
     monkeypatch.setattr(model.predict, "calculate_expected_series_win", fake_series)
+
+    monkeypatch.setattr(evaluation.shadow_ledger, "get_latest_version_id", lambda: model_version)
 
     teams = [f"Team_{i}" for i in range(1, 17)]
     payload, status = dashboard_server.bracket_simulation_payload(
@@ -120,6 +124,7 @@ def test_sixteen_team_swiss_simulation(monkeypatch):
     assert status == HTTPStatus.OK
     assert payload["format"] == 16
     assert payload["code_commit"] == dashboard_server.get_latest_git_commit()
+    assert payload["model_version"] == model_version
     assert payload["settings"]["veto_iterations"] == 200
     assert payload["settings"]["swiss_iterations"] == 100
     assert payload["settings"]["iterations"] == 100

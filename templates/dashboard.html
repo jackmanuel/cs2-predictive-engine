@@ -1844,6 +1844,7 @@
             const codeCommit = bracketLastResult?.code_commit
                 || document.getElementById("bracket-panel")?.dataset.codeCommit
                 || "unknown";
+            const modelVersion = bracketLastResult?.model_version || "unknown";
             const swissIterations = bracketLastResult?.settings?.swiss_iterations || 10000;
             const bo3Only = Boolean(bracketLastResult?.settings?.bo3_only);
             const teams = bracketLastResult?.teams || bracketLastTeams || [];
@@ -2175,11 +2176,11 @@
                 ctx.textAlign = "left";
             });
 
-            // Super inconspicuous generation timestamp & commit watermark in bottom margin
+            // Generation timestamp, model version and commit in the bottom margin
             ctx.textAlign = "right";
             ctx.font = `500 10px ${fontStack}`;
             ctx.fillStyle = "rgba(148, 163, 173, 0.24)";
-            ctx.fillText(`${timestampText} \u00b7 ${codeCommit}`, width - 34, height - 11);
+            ctx.fillText(`${timestampText} \u00b7 Model ${modelVersion} \u00b7 ${codeCommit}`, width - 34, height - 11);
             ctx.textAlign = "left";
 
             const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
