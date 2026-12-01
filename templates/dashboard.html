@@ -586,6 +586,150 @@
         let bracketLastEventLabel = "";
         let bracketExpandedCards = new Set();
         let swissExpandedRecords = new Set();
+        let selectedPickemIndex = 0;
+
+        function getPickemCombinations() {
+            const pickem = bracketLastResult?.pickem_optimization;
+            if (!pickem) return [];
+            if (Array.isArray(pickem.top_combinations) && pickem.top_combinations.length) {
+                return pickem.top_combinations;
+            }
+            return [{
+                rank: 1,
+                success_probability: pickem.success_probability,
+                expected_correct: pickem.expected_correct,
+                picks_3_0: pickem.picks_3_0 || [],
+                picks_0_3: pickem.picks_0_3 || [],
+                picks_qual: pickem.picks_qual || [],
+            }];
+        }
+
+        function getActivePickemCombination() {
+            const combos = getPickemCombinations();
+            if (!combos.length) return null;
+            const clampedIndex = Math.max(0, Math.min(selectedPickemIndex, combos.length - 1));
+            selectedPickemIndex = clampedIndex;
+            return {
+                combo: combos[clampedIndex],
+                index: clampedIndex,
+                rank: combos[clampedIndex].rank ?? (clampedIndex + 1),
+                total: combos.length,
+                combos,
+            };
+        }
+
+        function renderPickemCardHtml(swissIterations) {
+            const active = getActivePickemCombination();
+            if (!active || !swissIterations) return "";
+            const { combo, index, total, combos } = active;
+            const subtitleText = typeof combo.expected_correct === "number"
+                ? `Expected correct picks: ${combo.expected_correct.toFixed(2)} / 10`
+                : "Co-optimized to maximize the probability of achieving 5+ correct picks";
+
+            const selectorHtml = total > 1 ? `
+                <div class="pickem-rank-selector" role="group" aria-label="Top ${total} Pick'em combinations">
+                    <span class="pickem-rank-label">Top ${total} Combos</span>
+                    <div class="pickem-rank-buttons">
+                        ${combos.map((item, idx) => {
+                            const isActive = idx === index;
+                            const itemRank = item.rank ?? (idx + 1);
+                            const itemProb = pct(item.success_probability);
+                            return `
+                                <button
+                                    type="button"
+                                    class="pickem-rank-btn${isActive ? " is-active" : ""}"
+                                    data-pickem-rank="${idx}"
+                                    aria-pressed="${isActive}"
+                                    title="Combination #${itemRank}: ${itemProb} chance of 5+ correct"
+                                >
+                                    <span class="pickem-rank-num">${itemRank}</span>
+                                    <span class="pickem-rank-prob">${itemProb}</span>
+                                </button>
+                            `;
+                        }).join("")}
+                    </div>
+                </div>
+            ` : "";
+
+            return `
+                <div class="pickem-card">
+                    <div class="pickem-card-header">
+                        <div class="pickem-header-main">
+                            <h4>Pick 'ems Strategy Optimizer</h4>
+                            <span class="subtle">${escapeText(subtitleText)}</span>
+                        </div>
+                        <div class="pickem-header-actions">
+                            <button class="secondary-button pickem-share-button" id="bracket-pickem-share" type="button" title="Generate a shareable PNG of this Pick'em combination">
+                                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+                                    <circle cx="8.5" cy="8.5" r="1.5"></circle>
+                                    <polyline points="21 15 16 10 5 21"></polyline>
+                                </svg>
+                                <span>Share PNG</span>
+                            </button>
+                            <div class="pickem-probability-badge">
+                                <span class="probability-value">${pct(combo.success_probability)}</span>
+                                <span class="probability-label">Chance of 5+ Correct</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    ${selectorHtml}
+
+                    <div class="pickem-card-content">
+                        <div class="pickem-pool-group">
+                            <h5>3-0 Undefeated Selections <span class="subtle-info">(2 Picks)</span></h5>
+                            <div class="pickem-team-pills">
+                                ${(combo.picks_3_0 || []).map(team => {
+                                    const teamData = bracketLastResult.champion_probabilities.find(item => item.team === team);
+                                    const teamProb30 = (teamData?.records?.["3-0"] || 0) / swissIterations;
+                                    return `
+                                        <div class="pickem-pill pill-3-0" title="Individual 3-0 Probability: ${pct(teamProb30)}">
+                                            <span class="pill-team-name">${escapeText(team)}</span>
+                                            <span class="pill-prob-badge">${pct(teamProb30)}</span>
+                                        </div>
+                                    `;
+                                }).join("")}
+                            </div>
+                        </div>
+
+                        <div class="pickem-pool-group">
+                            <h5>3-1 or 3-2 Qualified Selections <span class="subtle-info">(6 Picks)</span></h5>
+                            <div class="pickem-team-pills qual-pills">
+                                ${(combo.picks_qual || []).map(team => {
+                                    const teamData = bracketLastResult.champion_probabilities.find(item => item.team === team);
+                                    const teamProb31 = (teamData?.records?.["3-1"] || 0) / swissIterations;
+                                    const teamProb32 = (teamData?.records?.["3-2"] || 0) / swissIterations;
+                                    const totalQualNotUndefeated = teamProb31 + teamProb32;
+                                    return `
+                                        <div class="pickem-pill pill-qual" title="Individual 3-1: ${pct(teamProb31)} | 3-2: ${pct(teamProb32)}">
+                                            <span class="pill-team-name">${escapeText(team)}</span>
+                                            <span class="pill-prob-badge">${pct(totalQualNotUndefeated)}</span>
+                                        </div>
+                                    `;
+                                }).join("")}
+                            </div>
+                        </div>
+
+                        <div class="pickem-pool-group">
+                            <h5>0-3 Winless Selections <span class="subtle-info">(2 Picks)</span></h5>
+                            <div class="pickem-team-pills">
+                                ${(combo.picks_0_3 || []).map(team => {
+                                    const teamData = bracketLastResult.champion_probabilities.find(item => item.team === team);
+                                    const teamProb03 = (teamData?.records?.["0-3"] || 0) / swissIterations;
+                                    return `
+                                        <div class="pickem-pill pill-0-3" title="Individual 0-3 Probability: ${pct(teamProb03)}">
+                                            <span class="pill-team-name">${escapeText(team)}</span>
+                                            <span class="pill-prob-badge">${pct(teamProb03)}</span>
+                                        </div>
+                                    `;
+                                }).join("")}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
 
         function escapeText(value) {
             return String(value ?? "")
@@ -1130,7 +1274,7 @@
 
                 // Helper to extract top teams sorted by probability of achieving a specific Swiss record
                 const getTopTeamsForRecord = (recordKey, maxTeams = 5, showAll = false) => {
-                    if (!bracketLastResult || !bracketLastResult.champion_probabilities) return [];
+                    if (!bracketLastResult || !bracketLastResult.champion_probabilities || !swissIterations) return [];
                     return bracketLastResult.champion_probabilities
                         .map(item => {
                             const count = item.records ? (item.records[recordKey] || 0) : 0;
@@ -1194,7 +1338,13 @@
 
                 // Build spacious outcomes dashboard HTML
                 let outcomesHtml = "";
-                if (!bracketLastResult || !bracketLastResult.champion_probabilities) {
+                const hasSwissResults = Boolean(
+                    bracketLastResult
+                    && bracketLastResult.format === 16
+                    && Array.isArray(bracketLastResult.champion_probabilities)
+                    && swissIterations > 0
+                );
+                if (!hasSwissResults) {
                     outcomesHtml = `
                         <div class="swiss-outcomes-empty">
                             <div class="empty-state-icon">📊</div>
@@ -1203,6 +1353,7 @@
                         </div>
                     `;
                 } else {
+                    const pickemCardHtml = renderPickemCardHtml(swissIterations);
                     outcomesHtml = `
                         <div class="swiss-dashboard-container">
                             <header class="swiss-dashboard-header">
@@ -1258,82 +1409,7 @@
                                 </section>
 
                                 <!-- Pick 'ems Strategy Optimizer -->
-                                <section class="swiss-dashboard-section pickem-section">
-                                    <div class="pickem-card">
-                                        <div class="pickem-card-header">
-                                            <div class="pickem-header-main">
-                                                <h4>Pick 'ems Strategy Optimizer</h4>
-                                                <span class="subtle">Co-optimized to maximize the probability of achieving 5+ correct picks</span>
-                                            </div>
-                                            <div class="pickem-header-actions">
-                                                <button class="secondary-button pickem-share-button" id="bracket-pickem-share" type="button" title="Generate a shareable PNG of these Pick'em results">
-                                                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                                        <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
-                                                        <circle cx="8.5" cy="8.5" r="1.5"></circle>
-                                                        <polyline points="21 15 16 10 5 21"></polyline>
-                                                    </svg>
-                                                    <span>Share PNG</span>
-                                                </button>
-                                                <div class="pickem-probability-badge">
-                                                    <span class="probability-value">${pct(bracketLastResult.pickem_optimization.success_probability)}</span>
-                                                    <span class="probability-label">Chance of 5+ Correct</span>
-                                                </div>
-                                            </div>
-                                        </div>
-                                        
-                                        <div class="pickem-card-content">
-                                            <div class="pickem-pool-group">
-                                                <h5>3-0 Undefeated Selections <span class="subtle-info">(2 Picks)</span></h5>
-                                                <div class="pickem-team-pills">
-                                                    ${bracketLastResult.pickem_optimization.picks_3_0.map(team => {
-                                                        const teamData = bracketLastResult.champion_probabilities.find(item => item.team === team);
-                                                        const teamProb30 = (teamData?.records?.["3-0"] || 0) / swissIterations;
-                                                        return `
-                                                            <div class="pickem-pill pill-3-0" title="Individual 3-0 Probability: ${pct(teamProb30)}">
-                                                                <span class="pill-team-name">${escapeText(team)}</span>
-                                                                <span class="pill-prob-badge">${pct(teamProb30)}</span>
-                                                            </div>
-                                                        `;
-                                                    }).join("")}
-                                                </div>
-                                            </div>
-                                            
-                                            <div class="pickem-pool-group">
-                                                <h5>3-1 or 3-2 Qualified Selections <span class="subtle-info">(6 Picks)</span></h5>
-                                                <div class="pickem-team-pills qual-pills">
-                                                    ${bracketLastResult.pickem_optimization.picks_qual.map(team => {
-                                                        const teamData = bracketLastResult.champion_probabilities.find(item => item.team === team);
-                                                        const teamProb31 = (teamData?.records?.["3-1"] || 0) / swissIterations;
-                                                        const teamProb32 = (teamData?.records?.["3-2"] || 0) / swissIterations;
-                                                        const totalQualNotUndefeated = teamProb31 + teamProb32;
-                                                        return `
-                                                            <div class="pickem-pill pill-qual" title="Individual 3-1: ${pct(teamProb31)} | 3-2: ${pct(teamProb32)}">
-                                                                <span class="pill-team-name">${escapeText(team)}</span>
-                                                                <span class="pill-prob-badge">${pct(totalQualNotUndefeated)}</span>
-                                                            </div>
-                                                        `;
-                                                    }).join("")}
-                                                </div>
-                                            </div>
-                                            
-                                            <div class="pickem-pool-group">
-                                                <h5>0-3 Winless Selections <span class="subtle-info">(2 Picks)</span></h5>
-                                                <div class="pickem-team-pills">
-                                                    ${bracketLastResult.pickem_optimization.picks_0_3.map(team => {
-                                                        const teamData = bracketLastResult.champion_probabilities.find(item => item.team === team);
-                                                        const teamProb03 = (teamData?.records?.["0-3"] || 0) / swissIterations;
-                                                        return `
-                                                            <div class="pickem-pill pill-0-3" title="Individual 0-3 Probability: ${pct(teamProb03)}">
-                                                                <span class="pill-team-name">${escapeText(team)}</span>
-                                                                <span class="pill-prob-badge">${pct(teamProb03)}</span>
-                                                            </div>
-                                                        `;
-                                                    }).join("")}
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </section>
+                                ${pickemCardHtml ? `<section class="swiss-dashboard-section pickem-section" id="pickem-section">${pickemCardHtml}</section>` : ""}
                             </div>
                         </div>
                     `;
@@ -1479,6 +1555,7 @@
         function renderBracket(data) {
             bracketLastTeams = data.teams || bracketLastTeams;
             bracketLastResult = data;
+            selectedPickemIndex = 0;
             showBracketWarning(data.warning);
             if (data.format === 16) {
                 const matchType = data.settings.bo3_only ? "BO3-only matches" : "dynamic BO1/BO3 matches";
@@ -1542,6 +1619,7 @@
             bracketLastResult = null;
             bracketExpandedCards = new Set();
             swissExpandedRecords = new Set();
+            selectedPickemIndex = 0;
             
             const count = Number(document.getElementById("bracket-format").value);
             const defaultMsg = count === 16 
@@ -1828,8 +1906,9 @@
         }
 
         async function generatePickemSharePng() {
-            const pickem = bracketLastResult?.pickem_optimization;
-            if (!pickem) return null;
+            const active = getActivePickemCombination();
+            if (!active) return null;
+            const { combo: pickem, rank, total } = active;
 
             const width = 1200;
             const height = 820;
@@ -1923,9 +2002,10 @@
             ctx.fillText(fitCanvasText(ctx, titleText, 760), padX, 114);
 
             const matchModeLabel = bo3Only ? "BO3-only matches" : "BO1 / BO3 Major rules";
+            const rankLabel = total > 1 && rank > 1 ? `Rank #${rank} of Top ${total}  \u00b7  ` : "";
             ctx.font = `500 15px ${fontStack}`;
             ctx.fillStyle = "#94a3ad";
-            ctx.fillText(`Co-optimized 10-pick portfolio  \u00b7  ${fmtNumber(swissIterations)} simulated brackets  \u00b7  ${matchModeLabel}`, padX, 144);
+            ctx.fillText(`${rankLabel}Co-optimized 10-pick portfolio  \u00b7  ${fmtNumber(swissIterations)} simulated brackets  \u00b7  ${matchModeLabel}`, padX, 144);
 
             // Header Right: 5+ Correct Hero Badge
             const heroW = 248;
@@ -2262,6 +2342,23 @@
             }
         });
         document.getElementById("bracket-board").addEventListener("click", event => {
+            const rankBtn = event.target.closest(".pickem-rank-btn");
+            if (rankBtn) {
+                const nextIndex = Number(rankBtn.dataset.pickemRank);
+                if (Number.isInteger(nextIndex) && nextIndex >= 0 && nextIndex !== selectedPickemIndex) {
+                    selectedPickemIndex = nextIndex;
+                    const pickemSection = document.getElementById("pickem-section");
+                    const swissIterations = bracketLastResult?.settings?.swiss_iterations;
+                    if (pickemSection && swissIterations) {
+                        pickemSection.innerHTML = renderPickemCardHtml(swissIterations);
+                        const activeBtn = pickemSection.querySelector(`.pickem-rank-btn[data-pickem-rank="${selectedPickemIndex}"]`);
+                        if (activeBtn) activeBtn.focus();
+                    } else {
+                        renderEditableBracket();
+                    }
+                }
+                return;
+            }
             if (event.target.closest("#bracket-pickem-share")) {
                 openPickemShareModal();
                 return;
@@ -2310,7 +2407,7 @@
             const bo3OnlyInput = document.getElementById("bracket-bo3-only");
             const body = {
                 format: formatInput.value,
-                series_format: document.getElementById("bracket-series-format").value,
+                series_format: formatInput.value === "16" ? "bo3" : document.getElementById("bracket-series-format").value,
                 grand_final_format: document.getElementById("bracket-grand-final-format").value,
                 veto_iters: document.getElementById("bracket-iters").value,
                 threshold: document.getElementById("bracket-threshold").value,
@@ -2331,7 +2428,7 @@
                     body: JSON.stringify(body),
                 });
                 const raw = await response.text();
-                if (body.format === "16" && (formatInput.value !== body.format || bo3OnlyInput.checked !== body.bo3_only)) {
+                if (formatInput.value !== body.format || (body.format === "16" && bo3OnlyInput.checked !== body.bo3_only)) {
                     return;
                 }
                 let data;

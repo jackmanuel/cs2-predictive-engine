@@ -291,6 +291,35 @@ def test_sixteen_team_swiss_pickem_optimization(monkeypatch):
     for team in all_picks:
         assert team in teams
 
+    # Verify top 10 combinations are returned, unique, valid, and sorted descending
+    top_combos = pickem["top_combinations"]
+    assert len(top_combos) == 10
+    assert top_combos[0]["rank"] == 1
+    assert top_combos[0]["success_probability"] == pickem["success_probability"]
+    assert top_combos[0]["picks_3_0"] == picks_30
+    assert top_combos[0]["picks_0_3"] == picks_03
+    assert top_combos[0]["picks_qual"] == picks_qual
+
+    seen_combos = set()
+    prev_key = None
+    for idx, combo in enumerate(top_combos, start=1):
+        assert combo["rank"] == idx
+        assert 0.0 <= combo["success_probability"] <= 1.0
+        assert 0.0 <= combo["expected_correct"] <= 10.0
+        assert len(combo["picks_3_0"]) == 2
+        assert len(combo["picks_0_3"]) == 2
+        assert len(combo["picks_qual"]) == 6
+        combo_all = combo["picks_3_0"] + combo["picks_0_3"] + combo["picks_qual"]
+        assert len(set(combo_all)) == 10
+        assert all(team in teams for team in combo_all)
+        combo_sig = (frozenset(combo["picks_3_0"]), frozenset(combo["picks_0_3"]), frozenset(combo["picks_qual"]))
+        assert combo_sig not in seen_combos
+        seen_combos.add(combo_sig)
+        cur_key = (combo["success_probability"], combo["expected_correct"])
+        if prev_key is not None:
+            assert cur_key <= prev_key
+        prev_key = cur_key
+
 
 def test_sixteen_team_swiss_simulation_bo3_only(monkeypatch):
     formats_seen = set()
@@ -420,3 +449,84 @@ def test_get_latest_git_commit_returns_short_hash_and_handles_failure(monkeypatc
 
     monkeypatch.setattr(dashboard_server.subprocess, "run", raise_os_error)
     assert dashboard_server.get_latest_git_commit() == "unknown"
+
+
+def test_optimize_pickem_exact_scores_and_empty_guard():
+    teams = [f"T{i}" for i in range(1, 17)]
+
+    # Empty run records should not divide by zero
+    empty = dashboard_server.optimize_pickem(teams, [], 0)
+    assert empty["success_probability"] == 0.0
+    assert empty["top_combinations"] == []
+
+    # Deterministic 20-run fixture where T1..T2 always go 3-0, T15..T16 always go 0-3,
+    # and T3..T8 always go 3-1/3-2 (so the unique 10/10 combo must be #1 with 1.0 prob and 10.0 expected).
+    base_record = {}
+    for idx, t in enumerate(teams):
+        if idx < 2:
+            base_record[t] = "3-0"
+        elif idx < 5:
+            base_record[t] = "3-1"
+        elif idx < 8:
+            base_record[t] = "3-2"
+        elif idx < 11:
+            base_record[t] = "2-3"
+        elif idx < 14:
+            base_record[t] = "1-3"
+        else:
+            base_record[t] = "0-3"
+    run_records = [dict(base_record) for _ in range(20)]
+
+    result = dashboard_server.optimize_pickem(teams, run_records, 20, top_k=10)
+    assert result["success_probability"] == 1.0
+    assert result["expected_correct"] == 10.0
+    assert set(result["picks_3_0"]) == {"T1", "T2"}
+    assert set(result["picks_0_3"]) == {"T15", "T16"}
+    assert set(result["picks_qual"]) == {"T3", "T4", "T5", "T6", "T7", "T8"}
+
+    # Verify every returned top-10 combination's reported success_probability and expected_correct
+    # matches direct evaluation on run_records.
+    assert len(result["top_combinations"]) == 10
+    for combo in result["top_combinations"]:
+        succ = 0
+        total_hits = 0
+        for rec in run_records:
+            hits = (
+                sum(1 for t in combo["picks_3_0"] if rec[t] == "3-0")
+                + sum(1 for t in combo["picks_0_3"] if rec[t] == "0-3")
+                + sum(1 for t in combo["picks_qual"] if rec[t] in ("3-1", "3-2"))
+            )
+            total_hits += hits
+            if hits >= 5:
+                succ += 1
+        assert combo["success_probability"] == succ / len(run_records)
+        assert combo["expected_correct"] == total_hits / len(run_records)
+
+
+def test_swiss_ignores_hidden_playoff_series_format(monkeypatch):
+    formats_by_pool = {}
+
+    def fake_series(team_a, team_b, **kwargs):
+        return {"expected_win_prob": 0.5}
+
+    monkeypatch.setattr(dashboard_server, "get_playground_predictor_context", lambda: object())
+    monkeypatch.setattr(model.predict, "calculate_expected_series_win", fake_series)
+
+    teams = [f"Team_{i}" for i in range(1, 17)]
+    for stale_format in ("bo1", "bo5"):
+        payload, status = dashboard_server.bracket_simulation_payload(
+            {
+                "format": "16",
+                "series_format": stale_format,
+                "bo3_only": False,
+                "teams": teams,
+                "swiss_iters": 100,
+                "veto_iters": 100,
+            }
+        )
+        assert status == HTTPStatus.OK
+        for round_info in payload["rounds"]:
+            for match in round_info["matches"]:
+                pool = match["pool"]
+                expected_fmt = "BO3" if pool in {"2-0", "0-2", "2-1", "1-2", "2-2"} else "BO1"
+                assert match["format"] == expected_fmt, f"{stale_format} leaked into pool {pool}"

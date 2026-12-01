@@ -68,3 +68,6 @@ def test_dashboard_html_injects_code_commit_and_pickem_share_controls(monkeypatc
     assert "bracket-pickem-share" in html
     assert "pickem-share-modal" in html
     assert "generatePickemSharePng" in html
+    assert "pickem-rank-btn" in html
+    assert "getPickemCombinations" in html
+    assert "renderPickemCardHtml" in html

@@ -1212,87 +1212,267 @@ def find_swiss_pairings(unpaired_teams, history):
     return None
 
 
-def optimize_pickem(teams, run_records, iters):
+def optimize_pickem(teams, run_records, iters, top_k=10):
+    import heapq
     import itertools
-    
+
+    total_runs = len(run_records)
+    if total_runs == 0 or len(teams) != 16 or top_k <= 0:
+        return {
+            "success_probability": 0.0,
+            "expected_correct": 0.0,
+            "picks_3_0": [],
+            "picks_0_3": [],
+            "picks_qual": [],
+            "top_combinations": [],
+        }
+
     team_to_idx = {name: i for i, name in enumerate(teams)}
-    
-    # Precompute masks
+
+    # Precompute bitmasks across all simulated runs
     team_3_0_mask = [0] * 16
     team_0_3_mask = [0] * 16
     team_qual_mask = [0] * 16
-    
+
     for i, run_record in enumerate(run_records):
+        bit = 1 << i
         for team_name, record in run_record.items():
             t_idx = team_to_idx[team_name]
             if record == "3-0":
-                team_3_0_mask[t_idx] |= (1 << i)
+                team_3_0_mask[t_idx] |= bit
             elif record == "0-3":
-                team_0_3_mask[t_idx] |= (1 << i)
+                team_0_3_mask[t_idx] |= bit
             elif record in ("3-1", "3-2"):
-                team_qual_mask[t_idx] |= (1 << i)
-                
-    def add3(a, b, c):
-        s = a ^ b ^ c
-        cy = (a & b) | (c & (a ^ b))
-        return s, cy
+                team_qual_mask[t_idx] |= bit
 
-    def add2(a, b):
-        return a ^ b, a & b
+    c30 = [m.bit_count() for m in team_3_0_mask]
+    c03 = [m.bit_count() for m in team_0_3_mask]
+    cq = [m.bit_count() for m in team_qual_mask]
+    all_mask = (1 << total_runs) - 1
 
-    best_prob = -1.0
-    best_picks = None
-    
-    # Fully exhaustive search over all 10,090,080 combinations without any pruning
-    for p_30 in itertools.combinations(range(16), 2):
-        x0 = team_3_0_mask[p_30[0]]
-        x1 = team_3_0_mask[p_30[1]]
-        
-        remaining_after_30 = tuple(t for t in range(16) if t not in p_30)
-        for p_03 in itertools.combinations(remaining_after_30, 2):
-            x2 = team_0_3_mask[p_03[0]]
-            x3 = team_0_3_mask[p_03[1]]
-            
-            remaining_after_03 = tuple(t for t in remaining_after_30 if t not in p_03)
-            
-            for p_qual in itertools.combinations(remaining_after_03, 6):
-                x4 = team_qual_mask[p_qual[0]]
-                x5 = team_qual_mask[p_qual[1]]
-                x6 = team_qual_mask[p_qual[2]]
-                x7 = team_qual_mask[p_qual[3]]
-                x8 = team_qual_mask[p_qual[4]]
-                x9 = team_qual_mask[p_qual[5]]
-                
-                s1_a, c2_a = add3(x0, x1, x2)
-                s1_b, c2_b = add3(x3, x4, x5)
-                s1_c, c2_c = add3(x6, x7, x8)
-                
-                s1_d, c2_d = add3(s1_a, s1_b, s1_c)
-                s0, c2_e = add2(s1_d, x9)
-                
-                s2_a, c4_a = add3(c2_a, c2_b, c2_c)
-                s1, c4_b = add3(s2_a, c2_d, c2_e)
-                
-                s2, s3 = add2(c4_a, c4_b)
-                
-                ge_5_mask = s3 | (s2 & (s1 | s0))
-                
-                successes = ge_5_mask.bit_count()
-                prob = successes / iters
-                
-                if prob > best_prob:
-                    best_prob = prob
-                    best_picks = {
-                        "picks_3_0": [teams[p_30[0]], teams[p_30[1]]],
-                        "picks_0_3": [teams[p_03[0]], teams[p_03[1]]],
-                        "picks_qual": [teams[p_qual[0]], teams[p_qual[1]], teams[p_qual[2]], teams[p_qual[3]], teams[p_qual[4]], teams[p_qual[5]]]
-                    }
-                    
+    # Precompute and order 3-0 and 0-3 pairs by individual hit totals descending
+    # so strong combinations populate the top-k heap immediately and tighten pruning.
+    pairs_30 = []
+    for a, b in itertools.combinations(range(16), 2):
+        ma, mb = team_3_0_mask[a], team_3_0_mask[b]
+        u_any = ma | mb
+        u2 = ma & mb
+        u1 = u_any ^ u2
+        u0 = all_mask ^ u_any
+        pairs_30.append((c30[a] + c30[b], a, b, u0, u1, u2))
+    pairs_30.sort(key=lambda item: (-item[0], item[1], item[2]))
+
+    pairs_03 = []
+    for c, d in itertools.combinations(range(16), 2):
+        mc, md = team_0_3_mask[c], team_0_3_mask[d]
+        v_any = mc | md
+        v2 = mc & md
+        v1 = v_any ^ v2
+        v0 = all_mask ^ v_any
+        pairs_03.append((c03[c] + c03[d], c, d, v0, v1, v2))
+    pairs_03.sort(key=lambda item: (-item[0], item[1], item[2]))
+
+    qual_order = sorted(range(16), key=lambda t: (-cq[t], t))
+
+    # Min-heap of exact top_k combinations:
+    # (successes, expected_hits_sum, neg_p30, neg_p03, neg_pqual, p30, p03, pqual)
+    top_heap = []
+    min_succ = -1
+
+    # Exact branch-and-bound over all 10,090,080 valid combinations
+    for c30_sum, a, b, u0, u1, u2 in pairs_30:
+        for c03_sum, c, d, v0, v1, v2 in pairs_03:
+            if c == a or c == b or d == a or d == b:
+                continue
+
+            base_exp = c30_sum + c03_sum
+            eq4_0 = u2 & v2
+            eq3_0 = (u2 & v1) | (u1 & v2)
+            eq2_0 = (u2 & v0) | (u1 & v1) | (u0 & v2)
+            eq1_0 = (u1 & v0) | (u0 & v1)
+            eq0_0 = u0 & v0
+
+            rem = [t for t in qual_order if t != a and t != b and t != c and t != d]
+            rmq = [team_qual_mask[t] for t in rem]
+            rcq = [cq[t] for t in rem]
+
+            # Suffix >=k hit masks for exact upper-bound pruning
+            s1 = [0] * 13
+            s2 = [0] * 13
+            s3 = [0] * 13
+            s4 = [0] * 13
+            s5 = [0] * 13
+            g1 = g2 = g3 = g4 = g5 = 0
+            for idx in range(11, -1, -1):
+                m = rmq[idx]
+                g5 |= g4 & m
+                g4 |= g3 & m
+                g3 |= g2 & m
+                g2 |= g1 & m
+                g1 |= m
+                s1[idx] = g1
+                s2[idx] = g2
+                s3[idx] = g3
+                s4[idx] = g4
+                s5[idx] = g5
+
+            if min_succ >= 0:
+                ub0 = (
+                    (eq4_0 & s1[0])
+                    | (eq3_0 & s2[0])
+                    | (eq2_0 & s3[0])
+                    | (eq1_0 & s4[0])
+                    | (eq0_0 & s5[0])
+                ).bit_count()
+                if ub0 < min_succ:
+                    continue
+
+            p30 = (a, b) if a < b else (b, a)
+            p03 = (c, d) if c < d else (d, c)
+            neg_p30 = (-p30[0], -p30[1])
+            neg_p03 = (-p03[0], -p03[1])
+
+            for i0 in range(7):
+                m0 = rmq[i0]
+                e0 = base_exp + rcq[i0]
+                ge5_1 = eq4_0 & m0
+                t3 = eq3_0 & m0
+                eq4_1 = (eq4_0 ^ ge5_1) | t3
+                t2 = eq2_0 & m0
+                eq3_1 = (eq3_0 ^ t3) | t2
+                t1 = eq1_0 & m0
+                eq2_1 = (eq2_0 ^ t2) | t1
+                t0 = eq0_0 & m0
+                eq1_1 = (eq1_0 ^ t1) | t0
+                eq0_1 = eq0_0 ^ t0
+
+                nxt0 = i0 + 1
+                if min_succ >= 0:
+                    ub1 = (
+                        ge5_1
+                        | (eq4_1 & s1[nxt0])
+                        | (eq3_1 & s2[nxt0])
+                        | (eq2_1 & s3[nxt0])
+                        | (eq1_1 & s4[nxt0])
+                        | (eq0_1 & s5[nxt0])
+                    ).bit_count()
+                    if ub1 < min_succ:
+                        continue
+
+                for i1 in range(nxt0, 8):
+                    m1 = rmq[i1]
+                    e1 = e0 + rcq[i1]
+                    t4 = eq4_1 & m1
+                    ge5_2 = ge5_1 | t4
+                    t3 = eq3_1 & m1
+                    eq4_2 = (eq4_1 ^ t4) | t3
+                    t2 = eq2_1 & m1
+                    eq3_2 = (eq3_1 ^ t3) | t2
+                    t1 = eq1_1 & m1
+                    eq2_2 = (eq2_1 ^ t2) | t1
+                    eq1_2 = (eq1_1 ^ t1) | (eq0_1 & m1)
+
+                    nxt1 = i1 + 1
+                    if min_succ >= 0:
+                        ub2 = (
+                            ge5_2
+                            | (eq4_2 & s1[nxt1])
+                            | (eq3_2 & s2[nxt1])
+                            | (eq2_2 & s3[nxt1])
+                            | (eq1_2 & s4[nxt1])
+                        ).bit_count()
+                        if ub2 < min_succ:
+                            continue
+
+                    for i2 in range(nxt1, 9):
+                        m2 = rmq[i2]
+                        e2 = e1 + rcq[i2]
+                        t4 = eq4_2 & m2
+                        ge5_3 = ge5_2 | t4
+                        t3 = eq3_2 & m2
+                        eq4_3 = (eq4_2 ^ t4) | t3
+                        t2 = eq2_2 & m2
+                        eq3_3 = (eq3_2 ^ t3) | t2
+                        eq2_3 = (eq2_2 ^ t2) | (eq1_2 & m2)
+
+                        nxt2 = i2 + 1
+                        if min_succ >= 0:
+                            ub3 = (
+                                ge5_3
+                                | (eq4_3 & s1[nxt2])
+                                | (eq3_3 & s2[nxt2])
+                                | (eq2_3 & s3[nxt2])
+                            ).bit_count()
+                            if ub3 < min_succ:
+                                continue
+
+                        for i3 in range(nxt2, 10):
+                            m3 = rmq[i3]
+                            e3 = e2 + rcq[i3]
+                            t4 = eq4_3 & m3
+                            ge5_4 = ge5_3 | t4
+                            t3 = eq3_3 & m3
+                            eq4_4 = (eq4_3 ^ t4) | t3
+                            eq3_4 = (eq3_3 ^ t3) | (eq2_3 & m3)
+
+                            nxt3 = i3 + 1
+                            if min_succ >= 0:
+                                ub4 = (
+                                    ge5_4
+                                    | (eq4_4 & s1[nxt3])
+                                    | (eq3_4 & s2[nxt3])
+                                ).bit_count()
+                                if ub4 < min_succ:
+                                    continue
+
+                            for i4 in range(nxt3, 11):
+                                m4 = rmq[i4]
+                                e4 = e3 + rcq[i4]
+                                t4 = eq4_4 & m4
+                                ge5_5 = ge5_4 | t4
+                                eq4_5 = (eq4_4 ^ t4) | (eq3_4 & m4)
+
+                                ge5_cnt = ge5_5.bit_count()
+                                nxt4 = i4 + 1
+                                if min_succ >= 0:
+                                    if ge5_cnt + (eq4_5 & s1[nxt4]).bit_count() < min_succ:
+                                        continue
+
+                                for i5 in range(nxt4, 12):
+                                    succ = ge5_cnt + (eq4_5 & rmq[i5]).bit_count()
+                                    if succ >= min_succ:
+                                        exp_sum = e4 + rcq[i5]
+                                        pqual = tuple(sorted((rem[i0], rem[i1], rem[i2], rem[i3], rem[i4], rem[i5])))
+                                        neg_pqual = tuple(-t for t in pqual)
+                                        entry = (succ, exp_sum, neg_p30, neg_p03, neg_pqual, p30, p03, pqual)
+                                        if len(top_heap) < top_k:
+                                            heapq.heappush(top_heap, entry)
+                                            if len(top_heap) == top_k:
+                                                min_succ = top_heap[0][0]
+                                        elif entry[:5] > top_heap[0][:5]:
+                                            heapq.heapreplace(top_heap, entry)
+                                            min_succ = top_heap[0][0]
+
+    ranked = sorted(top_heap, key=lambda x: (-x[0], -x[1], x[5], x[6], x[7]))
+    top_combinations = []
+    for rank_idx, (succ, exp_sum, _np30, _np03, _npq, p30, p03, pqual) in enumerate(ranked, start=1):
+        top_combinations.append({
+            "rank": rank_idx,
+            "success_probability": float(succ / total_runs),
+            "expected_correct": float(exp_sum / total_runs),
+            "picks_3_0": [teams[t] for t in sorted(p30, key=lambda t: (-c30[t], t))],
+            "picks_0_3": [teams[t] for t in sorted(p03, key=lambda t: (-c03[t], t))],
+            "picks_qual": [teams[t] for t in sorted(pqual, key=lambda t: (-cq[t], t))],
+        })
+
+    best = top_combinations[0]
     return {
-        "success_probability": float(best_prob),
-        "picks_3_0": best_picks["picks_3_0"] if best_picks else [],
-        "picks_0_3": best_picks["picks_0_3"] if best_picks else [],
-        "picks_qual": best_picks["picks_qual"] if best_picks else []
+        "success_probability": best["success_probability"],
+        "expected_correct": best["expected_correct"],
+        "picks_3_0": best["picks_3_0"],
+        "picks_0_3": best["picks_0_3"],
+        "picks_qual": best["picks_qual"],
+        "top_combinations": top_combinations,
     }
 
 
@@ -1350,13 +1530,9 @@ def simulate_swiss_stage(teams, series_format, threshold, iters, probability_loo
                             pairings.append((pool_teams[i], pool_teams[n - 1 - i]))
                         
                 for slot_idx, (t_a, t_b) in enumerate(pairings):
-                    # Deciders (wins=2 or losses=2) are BO3, others BO1
+                    # Valve Major Swiss rules: advancement/elimination matches (wins=2 or losses=2) are BO3, others BO1
                     if bo3_only:
                         m_fmt = "bo3"
-                    elif series_format == "bo1":
-                        m_fmt = "bo1"
-                    elif series_format == "bo5":
-                        m_fmt = "bo5"
                     else:
                         m_fmt = "bo3" if (t_a.wins == 2 or t_a.losses == 2) else "bo1"
                         
@@ -1425,10 +1601,6 @@ def simulate_swiss_stage(teams, series_format, threshold, iters, probability_loo
                 
                 if bo3_only:
                     m_fmt = "bo3"
-                elif series_format == "bo1":
-                    m_fmt = "bo1"
-                elif series_format == "bo5":
-                    m_fmt = "bo5"
                 else:
                     m_fmt = "bo3" if record_key in {"2-0", "0-2", "2-1", "1-2", "2-2"} else "bo1"
                     
