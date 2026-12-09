@@ -531,7 +531,6 @@ def test_swiss_ignores_hidden_playoff_series_format(monkeypatch):
                 expected_fmt = "BO3" if pool in {"2-0", "0-2", "2-1", "1-2", "2-2"} else "BO1"
                 assert match["format"] == expected_fmt, f"{stale_format} leaked into pool {pool}"
 
-
 def test_optimize_playoff_pickem_deterministic_bracket():
     teams = [f"T{i}" for i in range(1, 9)]
 
@@ -715,3 +714,134 @@ def test_bracket_simulation_payload_playoff_pickem_only_for_eight_teams(monkeypa
         )
         assert status == HTTPStatus.OK
         assert payload["pickem_optimization"] is None
+
+
+def test_swiss_partial_round_unlocks_only_guaranteed_opponents():
+    from model.bracket_state import tournament_board
+
+    picks = {"1:0-0:0:8": 0, "1:0-0:7:15": 15}
+    board = tournament_board(16, picks)
+    known = [m for m in board["rounds"][1]["matches"] if "id" in m]
+    assert known == [{"id": "2:1-0:0:15", "pool": "1-0", "teams": [0, 15]}]
+    picks[known[0]["id"]] = 15
+    assert tournament_board(16, picks)["records"][15] == "2-0"
+
+    # Changing a different opener preserves the guaranteed result. Reversing
+    # seed 16's opener invalidates it without touching the other winners.
+    picks["1:0-0:2:10"] = 10
+    assert tournament_board(16, picks)["picks"] == picks
+    picks["1:0-0:7:15"] = 7
+    assert tournament_board(16, picks)["picks"] == {k: v for k, v in picks.items() if k != known[0]["id"]}
+
+    _, status = dashboard_server.bracket_simulation_payload({
+        "format": 16, "teams": [str(i) for i in range(16)], "picks": picks,
+    })
+    assert status == HTTPStatus.BAD_REQUEST
+
+
+def test_playoff_fixed_finalist_with_unresolved_opponent(monkeypatch):
+    calls = []
+    def predict(a, b, **kwargs):
+        calls.append((a, b))
+        return {"expected_win_prob": 0.5}
+    monkeypatch.setattr(dashboard_server, "get_playground_predictor_context", lambda: object())
+    monkeypatch.setattr(model.predict, "calculate_expected_series_win", predict)
+    teams = list("ABCDEFGH")
+    payload, status = dashboard_server.bracket_simulation_payload({
+        "format": 8, "teams": teams, "picks": {"Quarter-final 1": 1, "Semi-final 1": 1},
+    })
+    assert status == HTTPStatus.OK
+    assert ("A", "B") not in calls
+    assert ("B", "C") not in calls and ("B", "D") not in calls
+    final = payload["rounds"][-1]["matches"][0]
+    assert final["left"] == ["B"]
+    assert final["outcomes"] == {"B": 0.5, **dict.fromkeys("EFGH", 0.125)}
+    assert payload["rounds"][0]["matches"][1]["outcomes"] == {"C": 0.5, "D": 0.5}
+
+
+def test_completed_swiss_card_and_conditional_search(monkeypatch):
+    from model.bracket_state import tournament_board
+
+    teams = [f"Team {i}" for i in range(16)]
+    picks = {}
+    for r in range(5):
+        board = tournament_board(16, picks)
+        for match in board["rounds"][r]["matches"]:
+            picks[match["id"]] = match["teams"][-1]
+    final_records = tournament_board(16, picks)["records"]
+    perfect = {key: [t for t, rec in zip(teams, final_records) if rec in outcomes]
+               for key, (_, outcomes) in dashboard_server.PICKEM_GROUPS.items()}
+    monkeypatch.setattr(dashboard_server, "get_playground_predictor_context", lambda: object())
+    def unexpected_lookup(*args, **kwargs):
+        raise AssertionError("Every series has an entered result")
+    monkeypatch.setattr(model.predict, "calculate_expected_series_win", unexpected_lookup)
+    payload, status = dashboard_server.bracket_simulation_payload({
+        "format": 16, "teams": teams, "picks": picks, "swiss_iters": 100,
+        "pickem_card": perfect, "search_pickems": True,
+    })
+    assert status == HTTPStatus.OK
+    assert payload["matchup_count"] == 0
+    assert payload["pickem_score"] == {"success_probability": 1.0, "expected_correct": 10.0}
+    assert payload["pickem_optimization"]["expected_correct"] == 10
+    for key in perfect:
+        assert set(payload["pickem_optimization"][key]) == set(perfect[key])
+
+
+def test_conditional_swiss_skips_fixed_games_and_optional_search(monkeypatch):
+    teams = [str(i) for i in range(16)]
+    picks = {"1:0-0:0:8": 0, "1:0-0:7:15": 15, "2:1-0:0:15": 15}
+    def predict(a, b, **kwargs):
+        assert {a, b} not in ({"0", "8"}, {"7", "15"}, {"0", "15"})
+        return {"expected_win_prob": 0.5}
+
+    monkeypatch.setattr(dashboard_server, "get_playground_predictor_context", lambda: object())
+    monkeypatch.setattr(model.predict, "calculate_expected_series_win", predict)
+    payload, status = dashboard_server.bracket_simulation_payload({
+        "format": 16, "teams": teams, "picks": picks, "swiss_iters": 100, "search_pickems": False,
+    })
+    assert status == HTTPStatus.OK
+    assert payload["pickem_optimization"] is None
+    records = {row["team"]: row["records"] for row in payload["champion_probabilities"]}
+    assert records["15"]["0-3"] == records["15"]["1-3"] == 0
+    assert records["0"]["3-0"] == records["0"]["0-3"] == 0
+
+
+def test_card_threshold_counts_joint_outcomes_and_rejects_duplicate_teams():
+    teams = list("ABCDEFGHIJKLMNOP")
+    card = {"picks_3_0": teams[:2], "picks_qual": teams[2:8], "picks_0_3": teams[8:10]}
+    records = dict.fromkeys(teams, "2-3")
+    records.update(A="3-0", B="3-0", C="3-1", D="3-2", E="3-0")
+    assert dashboard_server.score_pickem(card, [records, {**records, "J": "0-3"}]) == {
+        "success_probability": 0.5, "expected_correct": 4.5,
+    }
+    for invalid in ({**card, "picks_0_3": ["A", "J"]}, {**card, "picks_qual": ["C"]}):
+        _, status = dashboard_server.bracket_simulation_payload({"format": 16, "teams": teams, "pickem_card": invalid})
+        assert status == HTTPStatus.BAD_REQUEST
+
+def test_unfinished_other_pool_can_change_buchholz_draw():
+    from model.bracket_state import tournament_board
+
+    picks = {}
+    for r, winners in enumerate(([0, 1, 10, 3, 4, 5, 6, 7], [10, 1, 6, 5, 15, 14, 9, 12]), 1):
+        matches = tournament_board(16, picks)["rounds"][r - 1]["matches"]
+        for m, winner in zip(matches, winners):
+            assert winner in m["teams"]
+            picks[m["id"]] = winner
+    matches = tournament_board(16, picks)["rounds"][2]["matches"]
+    last = None
+    for m in matches:
+        winners = {1, 5, 4, 7, 0, 9, 13}.intersection(m["teams"])
+        if winners:
+            picks[m["id"]] = winners.pop()
+        else:
+            last = m
+    assert last["pool"] == "0-2"
+    def high_pool(results):
+        return {frozenset(m["teams"]) for m in tournament_board(16, results)["rounds"][3]["matches"]
+                if "id" in m and m["pool"] == "2-1"}
+    partial = high_pool(picks)
+    a, b = last["teams"]
+    first = high_pool({**picks, last["id"]: a})
+    second = high_pool({**picks, last["id"]: b})
+    assert first != second
+    assert partial == first & second == {frozenset((0, 4))}
