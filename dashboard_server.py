@@ -16,6 +16,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
+from model.bracket_state import SWISS_MATCH_COUNT, SWISS_POOLS, pair_pool, playoff_layout, swiss_draw, swiss_key, tournament_board
+
 PROJECT_ROOT = Path(__file__).resolve().parent
 REPORTS_DIR = PROJECT_ROOT / "reports"
 STATIC_DIR = PROJECT_ROOT / "static"
@@ -1127,7 +1129,7 @@ def top_map_sequences(sequence_counts, iters, limit=8):
     ]
 
 
-def bracket_match_payload(round_name, label, left_dist, right_dist, match_format, probability_lookup):
+def bracket_match_payload(round_name, label, left_dist, right_dist, match_format, probability_lookup, winner=None):
     outcomes = {}
     matchup_rows = []
     for left_team, left_probability in left_dist.items():
@@ -1137,7 +1139,7 @@ def bracket_match_payload(round_name, label, left_dist, right_dist, match_format
             if right_probability <= 0:
                 continue
             matchup_probability = left_probability * right_probability
-            left_win_probability = probability_lookup(left_team, right_team, match_format)
+            left_win_probability = float(winner == left_team) if winner is not None else probability_lookup(left_team, right_team, match_format)
             outcomes[left_team] = outcomes.get(left_team, 0) + matchup_probability * left_win_probability
             outcomes[right_team] = outcomes.get(right_team, 0) + matchup_probability * (1 - left_win_probability)
             matchup_rows.append(
@@ -1155,7 +1157,7 @@ def bracket_match_payload(round_name, label, left_dist, right_dist, match_format
         "format": match_format,
         "left": sorted(left_dist),
         "right": sorted(right_dist),
-        "outcomes": outcomes,
+        "outcomes": {winner: 1.0} if winner is not None else outcomes,
         "matchups": sorted(matchup_rows, key=lambda item: item["probability"], reverse=True),
     }
 
@@ -1170,46 +1172,38 @@ class SwissTeam:
         self.opponents = []  # history of opponent names (strings)
 
 
-# Valve Counter-Strike Major Supplemental Rulebook: 15-row priority table for
-# 6-team Swiss pools (Rounds 4 and 5: 2-1, 1-2, 2-2), using 0-based indices
-# into the pool sorted by (-buchholz, initial_seed).
-VALVE_SIX_TEAM_SWISS_PRIORITIES = (
-    ((0, 5), (1, 4), (2, 3)),  # 1: 1v6, 2v5, 3v4
-    ((0, 5), (1, 3), (2, 4)),  # 2: 1v6, 2v4, 3v5
-    ((0, 4), (1, 5), (2, 3)),  # 3: 1v5, 2v6, 3v4
-    ((0, 4), (1, 3), (2, 5)),  # 4: 1v5, 2v4, 3v6
-    ((0, 3), (1, 5), (2, 4)),  # 5: 1v4, 2v6, 3v5
-    ((0, 3), (1, 4), (2, 5)),  # 6: 1v4, 2v5, 3v6
-    ((0, 5), (1, 2), (3, 4)),  # 7: 1v6, 2v3, 4v5
-    ((0, 4), (1, 2), (3, 5)),  # 8: 1v5, 2v3, 4v6
-    ((0, 2), (1, 5), (3, 4)),  # 9: 1v3, 2v6, 4v5
-    ((0, 2), (1, 4), (3, 5)),  # 10: 1v3, 2v5, 4v6
-    ((0, 3), (1, 2), (4, 5)),  # 11: 1v4, 2v3, 5v6
-    ((0, 2), (1, 3), (4, 5)),  # 12: 1v3, 2v4, 5v6
-    ((0, 1), (2, 5), (3, 4)),  # 13: 1v2, 3v6, 4v5
-    ((0, 1), (2, 4), (3, 5)),  # 14: 1v2, 3v5, 4v6
-    ((0, 1), (2, 3), (4, 5)),  # 15: 1v2, 3v4, 5v6
-)
-
-
 def find_swiss_pairings(unpaired_teams, history):
-    if not unpaired_teams:
-        return []
-    if len(unpaired_teams) == 6:
-        for priority_row in VALVE_SIX_TEAM_SWISS_PRIORITIES:
-            candidate = [(unpaired_teams[i], unpaired_teams[j]) for i, j in priority_row]
-            if all(team_b.name not in history[team_a.name] for team_a, team_b in candidate):
-                return candidate
-        return None
-    team_a = unpaired_teams[0]
-    for i in range(len(unpaired_teams) - 1, 0, -1):
-        team_b = unpaired_teams[i]
-        if team_b.name not in history[team_a.name]:
-            remaining = [t for t in unpaired_teams if t != team_a and t != team_b]
-            sub_pairings = find_swiss_pairings(remaining, history)
-            if sub_pairings is not None:
-                return [(team_a, team_b)] + sub_pairings
-    return None
+    by_name = {team.name: team for team in unpaired_teams}
+    pairs = pair_pool(list(by_name), history, use_table=len(by_name) == 6)
+    return None if pairs is None else [(by_name[a], by_name[b]) for a, b in pairs]
+
+
+PICKEM_GROUPS = {"picks_3_0": (2, ("3-0",)), "picks_qual": (6, ("3-1", "3-2")), "picks_0_3": (2, ("0-3",))}
+
+
+def validate_pickem(card, teams):
+    if not isinstance(card, dict) or card.keys() != PICKEM_GROUPS.keys():
+        raise ValueError("Choose two 3–0 teams, six 3–1 or 3–2 teams, and two 0–3 teams.")
+    chosen = []
+    for group, (size, _) in PICKEM_GROUPS.items():
+        entries = card[group]
+        if not isinstance(entries, list) or len(entries) != size or any(t not in teams for t in entries):
+            raise ValueError("Fill all ten Pick’Em slots with teams from this stage.")
+        chosen.extend(entries)
+    if len(set(chosen)) != 10:
+        raise ValueError("Each team can appear only once on a Pick’Em card.")
+
+
+def pickem_points(card, record):
+    return sum(record[team] in outcomes for group, (_, outcomes) in PICKEM_GROUPS.items() for team in card[group])
+
+
+def score_pickem(card, records):
+    histogram = [0] * 11
+    for run in records:
+        histogram[pickem_points(card, run)] += 1
+    return {"success_probability": sum(histogram[5:]) / len(records),
+            "expected_correct": sum(i * n for i, n in enumerate(histogram)) / len(records)}
 
 
 def optimize_pickem(teams, run_records, iters, top_k=10):
@@ -1295,6 +1289,10 @@ def optimize_pickem(teams, run_records, iters, top_k=10):
             rem = [t for t in qual_order if t != a and t != b and t != c and t != d]
             rmq = [team_qual_mask[t] for t in rem]
             rcq = [cq[t] for t in rem]
+            # In a late-stage search many cards already pass in every run.
+            # The six largest remaining hit totals bound the tie-break score.
+            if min_succ == total_runs and base_exp + sum(rcq[:6]) < top_heap[0][1]:
+                continue
 
             # Suffix >=k hit masks for exact upper-bound pruning
             s1 = [0] * 13
@@ -1476,8 +1474,27 @@ def optimize_pickem(teams, run_records, iters, top_k=10):
     }
 
 
-def simulate_swiss_stage(teams, series_format, threshold, iters, probability_lookup, bo3_only=False):
-    import random
+def play_swiss_run(teams, picks, bo3_only, probability_lookup):
+    results = []
+    wins, history = [0] * 16, [[] for _ in teams]
+    for r in range(1, 6):
+        for record_key, pairs in swiss_draw(r, wins, history).items():
+            m_fmt = "bo3" if bo3_only or "2" in record_key else "bo1"
+            for slot_idx, (a, b) in enumerate(pairs):
+                winner = picks.get(swiss_key(r, record_key, a, b)) if picks else None
+                if winner is None:
+                    prob_a = probability_lookup(teams[a], teams[b], m_fmt)
+                    winner = a if random.random() < prob_a else b
+                wins[winner] += 1
+                history[a].append(b)
+                history[b].append(a)
+                results.append((r, record_key, slot_idx, a, b, winner))
+    records = [f"{w}-{len(opponents) - w}" for w, opponents in zip(wins, history)]
+    return results, records
+
+
+def simulate_swiss_stage(teams, series_format, threshold, iters, probability_lookup, bo3_only=False, picks=None):
+    picks = picks or {}
     
     qualifications = {team: 0 for team in teams}
     record_counts = {team: {
@@ -1490,112 +1507,32 @@ def simulate_swiss_stage(teams, series_format, threshold, iters, probability_loo
     slot_matchups = {}  # (round, record_key, slot_idx) -> { (team_a, team_b): count }
     slot_winners = {}   # (round, record_key, slot_idx) -> { (team_a, team_b): count_t_a_won }
     
-    for _ in range(iters):
-        team_objs = [SwissTeam(name, idx) for idx, name in enumerate(teams)]
-        team_map = {t.name: t for t in team_objs}
-        
-        for r in range(1, 6):
-            active = [t for t in team_objs if t.wins < 3 and t.losses < 3]
-            if not active:
-                break
-                
-            # Update Buchholz scores (wins - losses of faced opponents)
-            for t in active:
-                t.buchholz = sum((team_map[opp_name].wins - team_map[opp_name].losses) for opp_name in t.opponents)
-                
-            # Group by current record
-            pools = {}
-            for t in active:
-                key = f"{t.wins}-{t.losses}"
-                pools.setdefault(key, []).append(t)
-                
-            for record_key, pool_teams in pools.items():
-                # Sort pool: primary Buchholz descending, secondary Initial Seed ascending
-                pool_teams.sort(key=lambda t: (-t.buchholz, t.initial_seed))
-                
-                if r == 1:
-                    # Round 1 in Swiss Major stages pairs teams using 1 vs 9, 2 vs 10, etc. (i vs i + 8)
-                    pairings = []
-                    n = len(pool_teams)
-                    for i in range(n // 2):
-                        pairings.append((pool_teams[i], pool_teams[i + n // 2]))
-                else:
-                    # Pair subsequent rounds using the recursive backtracking algorithm
-                    pairings = find_swiss_pairings(pool_teams, {t.name: set(t.opponents) for t in pool_teams})
-                    if pairings is None:
-                        # Fallback: simple folded pairing to prevent deadlock
-                        pairings = []
-                        n = len(pool_teams)
-                        for i in range(n // 2):
-                            pairings.append((pool_teams[i], pool_teams[n - 1 - i]))
-                        
-                for slot_idx, (t_a, t_b) in enumerate(pairings):
-                    # Valve Major Swiss rules: advancement/elimination matches (wins=2 or losses=2) are BO3, others BO1
-                    if bo3_only:
-                        m_fmt = "bo3"
-                    else:
-                        m_fmt = "bo3" if (t_a.wins == 2 or t_a.losses == 2) else "bo1"
-                        
-                    prob_a = probability_lookup(t_a.name, t_b.name, m_fmt)
-                    
-                    if random.random() < prob_a:
-                        winner, loser = t_a, t_b
-                        is_a_winner = True
-                    else:
-                        winner, loser = t_b, t_a
-                        is_a_winner = False
-                        
-                    winner.wins += 1
-                    loser.losses += 1
-                    t_a.opponents.append(t_b.name)
-                    t_b.opponents.append(t_a.name)
-                    
-                    stat_key = (r, record_key, slot_idx)
-                    matchup_pair = (t_a.name, t_b.name)
-                    
-                    slot_matchups.setdefault(stat_key, {})
-                    slot_matchups[stat_key][matchup_pair] = slot_matchups[stat_key].get(matchup_pair, 0) + 1
-                    
-                    slot_winners.setdefault(stat_key, {})
-                    if is_a_winner:
-                        slot_winners[stat_key][matchup_pair] = slot_winners[stat_key].get(matchup_pair, 0) + 1
-                        
-        run_record = {}
-        for t in team_objs:
-            if t.wins == 3:
-                qualifications[t.name] += 1
-                record_counts[t.name][f"3-{t.losses}"] += 1
-                run_record[t.name] = f"3-{t.losses}"
-            elif t.losses == 3:
-                record_counts[t.name][f"{t.wins}-3"] += 1
-                run_record[t.name] = f"{t.wins}-3"
+    # A fully entered stage has one continuation with all the probability mass.
+    runs = 1 if len(picks) == SWISS_MATCH_COUNT else iters
+    weight = iters // runs
+    for _ in range(runs):
+        results, records = play_swiss_run(teams, picks, bo3_only, probability_lookup)
+        for r, record_key, slot_idx, a, b, winner in results:
+            stat_key = (r, record_key, slot_idx)
+            pair = (teams[a], teams[b])
+            counts = slot_matchups.setdefault(stat_key, {})
+            counts[pair] = counts.get(pair, 0) + weight
+            if winner == a:
+                counts = slot_winners.setdefault(stat_key, {})
+                counts[pair] = counts.get(pair, 0) + weight
+
+        run_record = dict(zip(teams, records))
+        for team, record in run_record.items():
+            if record.startswith("3-"):
+                qualifications[team] += weight
+            record_counts[team][record] += weight
         run_records.append(run_record)
                 
     # Build rounds structure
     rounds = []
     for r in range(1, 6):
         round_matches = []
-        if r == 1:
-            pool_keys = ["0-0"]
-        elif r == 2:
-            pool_keys = ["1-0", "0-1"]
-        elif r == 3:
-            pool_keys = ["2-0", "1-1", "0-2"]
-        elif r == 4:
-            pool_keys = ["2-1", "1-2"]
-        elif r == 5:
-            pool_keys = ["2-2"]
-            
-        for record_key in pool_keys:
-            if record_key == "0-0":
-                num_slots = 8
-            elif record_key in {"1-0", "0-1", "1-1"}:
-                num_slots = 4
-            elif record_key in {"2-1", "1-2", "2-2"}:
-                num_slots = 3
-            elif record_key in {"2-0", "0-2"}:
-                num_slots = 2
-                
+        for record_key, num_slots in SWISS_POOLS[r - 1].items():
             for slot_idx in range(num_slots):
                 stat_key = (r, record_key, slot_idx)
                 
@@ -1611,7 +1548,8 @@ def simulate_swiss_stage(teams, series_format, threshold, iters, probability_loo
                 
                 for (t_a, t_b), count in slot_matchups.get(stat_key, {}).items():
                     matchup_prob = count / iters
-                    win_prob = probability_lookup(t_a, t_b, m_fmt)
+                    key = swiss_key(r, record_key, teams.index(t_a), teams.index(t_b))
+                    win_prob = float(teams[picks[key]] == t_a) if key in picks else probability_lookup(t_a, t_b, m_fmt)
                     matchup_rows.append({
                         "team_a": t_a,
                         "team_b": t_b,
@@ -1619,14 +1557,10 @@ def simulate_swiss_stage(teams, series_format, threshold, iters, probability_loo
                         "team_a_win_probability": win_prob
                     })
                     
-                    if r == 1:
-                        t_a_wins = slot_winners.get(stat_key, {}).get((t_a, t_b), 0)
-                        outcomes[t_a] = t_a_wins / iters
-                        outcomes[t_b] = (iters - t_a_wins) / iters
-                    else:
-                        outcomes[t_a] = outcomes.get(t_a, 0.0) + matchup_prob
-                        outcomes[t_b] = outcomes.get(t_b, 0.0) + matchup_prob
-                        
+                    a_wins = slot_winners.get(stat_key, {}).get((t_a, t_b), 0)
+                    outcomes[t_a] = outcomes.get(t_a, 0.0) + a_wins / iters
+                    outcomes[t_b] = outcomes.get(t_b, 0.0) + (count - a_wins) / iters
+
                     left_teams.add(t_a)
                     right_teams.add(t_b)
                     
@@ -1657,9 +1591,7 @@ def simulate_swiss_stage(teams, series_format, threshold, iters, probability_loo
         for team in sorted(qualifications, key=lambda t: qualifications[t], reverse=True)
     ]
     
-    pickem_optimization = optimize_pickem(teams, run_records, iters)
-    
-    return rounds, champion_probabilities, pickem_optimization
+    return rounds, champion_probabilities, run_records
 
 
 def get_latest_git_commit():
@@ -1695,7 +1627,6 @@ def bracket_simulation_payload(request):
         teams = [str(team).strip() for team in raw_teams if str(team).strip()]
 
     bracket_format = str(request.get("format", "8")).lower().replace("team", "").strip()
-    print(f"[DEBUG] bracket_simulation_payload format={request.get('format')} parsed_format={bracket_format} teams={teams}")
     if bracket_format in {"16", "16-team", "swiss", "16_team"}:
         team_count = 16
     elif bracket_format in {"6", "6-team", "6_team"}:
@@ -1713,6 +1644,18 @@ def bracket_simulation_payload(request):
     if len({team.casefold() for team in teams}) != len(teams):
         return {"error": "Each slot needs a unique team."}, HTTPStatus.BAD_REQUEST
 
+    picks = request.get("picks", {})
+    card = request.get("pickem_card")
+    try:
+        if picks != {} and tournament_board(team_count, picks)["picks"] != picks:
+            raise ValueError("A selected result depends on an unresolved or changed matchup.")
+        if card is not None:
+            if team_count != 16:
+                raise ValueError("Pick’Em cards require a Swiss stage.")
+            validate_pickem(card, teams)
+    except ValueError as exc:
+        return {"error": str(exc)}, HTTPStatus.BAD_REQUEST
+
     series_format = str(request.get("series_format", "bo3")).lower()
     if series_format not in {"bo1", "bo3", "bo5"}:
         series_format = "bo3"
@@ -1725,7 +1668,8 @@ def bracket_simulation_payload(request):
         request.get("veto_iters", legacy_iters), veto_default, minimum=100, maximum=25000
     )
     threshold = parse_probability(request.get("threshold"), MC_THRESHOLD)
-    predictor_context = get_playground_predictor_context()
+    total_matches = SWISS_MATCH_COUNT if team_count == 16 else team_count - 1
+    predictor_context = get_playground_predictor_context() if len(picks) < total_matches else None
     unmatched_teams = unmatched_bracket_teams(predictor_context, teams)
     if unmatched_teams:
         print(f"[Bracket Simulator] Warning: no match history for {', '.join(unmatched_teams)}")
@@ -1756,7 +1700,9 @@ def bracket_simulation_payload(request):
         return matchup_cache[key]
 
     bo3_only = bool(request.get("bo3_only", False))
+
     pickem_optimization = None
+    pickem_score = None
     model_version = None
     swiss_iters = None
     if team_count == 16:
@@ -1769,52 +1715,31 @@ def bracket_simulation_payload(request):
         swiss_iters = parse_positive_int(
             request.get("swiss_iters", legacy_iters), SWISS_STAGE_ITERATIONS, minimum=100, maximum=25000
         )
-        rounds, champion_probabilities, pickem_optimization = simulate_swiss_stage(
-            teams, series_format, threshold, swiss_iters, probability_lookup, bo3_only=bo3_only
+        rounds, champion_probabilities, records = simulate_swiss_stage(
+            teams, series_format, threshold, swiss_iters, probability_lookup, bo3_only=bo3_only,
+            **({"picks": picks} if picks else {}),
         )
-    elif team_count == 6:
-        quarter_1 = bracket_match_payload("quarterfinal", "Quarter-final 1", {teams[2]: 1.0}, {teams[5]: 1.0}, series_format, probability_lookup)
-        quarter_2 = bracket_match_payload("quarterfinal", "Quarter-final 2", {teams[3]: 1.0}, {teams[4]: 1.0}, series_format, probability_lookup)
-        semi_1 = bracket_match_payload("semifinal", "Semi-final 1", {teams[0]: 1.0}, quarter_1["outcomes"], series_format, probability_lookup)
-        semi_2 = bracket_match_payload("semifinal", "Semi-final 2", {teams[1]: 1.0}, quarter_2["outcomes"], series_format, probability_lookup)
-        final = bracket_match_payload("final", "Grand final", semi_1["outcomes"], semi_2["outcomes"], grand_final_format, probability_lookup)
-        rounds = [
-            {"name": "Quarter-finals", "matches": [quarter_1, quarter_2]},
-            {"name": "Semi-finals", "matches": [semi_1, semi_2]},
-            {"name": "Grand final", "matches": [final]},
-        ]
-        champion_probabilities = [
-            {"team": team, "probability": probability}
-            for team, probability in sorted(final["outcomes"].items(), key=lambda item: item[1], reverse=True)
-        ]
-    elif team_count == 4:
-        semi_1 = bracket_match_payload("semifinal", "Semi-final 1", {teams[0]: 1.0}, {teams[1]: 1.0}, series_format, probability_lookup)
-        semi_2 = bracket_match_payload("semifinal", "Semi-final 2", {teams[2]: 1.0}, {teams[3]: 1.0}, series_format, probability_lookup)
-        final = bracket_match_payload("final", "Grand final", semi_1["outcomes"], semi_2["outcomes"], grand_final_format, probability_lookup)
-        rounds = [
-            {"name": "Semi-finals", "matches": [semi_1, semi_2]},
-            {"name": "Grand final", "matches": [final]},
-        ]
-        champion_probabilities = [
-            {"team": team, "probability": probability}
-            for team, probability in sorted(final["outcomes"].items(), key=lambda item: item[1], reverse=True)
-        ]
+        if records and request.get("search_pickems", True):
+            pickem_optimization = optimize_pickem(teams, records, swiss_iters)
+        if card is not None:
+            pickem_score = score_pickem(card, records)
     else:
-        quarters = [
-            bracket_match_payload("quarterfinal", f"Quarter-final {index + 1}", {teams[index * 2]: 1.0}, {teams[index * 2 + 1]: 1.0}, series_format, probability_lookup)
-            for index in range(4)
-        ]
-        semi_1 = bracket_match_payload("semifinal", "Semi-final 1", quarters[0]["outcomes"], quarters[1]["outcomes"], series_format, probability_lookup)
-        semi_2 = bracket_match_payload("semifinal", "Semi-final 2", quarters[2]["outcomes"], quarters[3]["outcomes"], series_format, probability_lookup)
-        final = bracket_match_payload("final", "Grand final", semi_1["outcomes"], semi_2["outcomes"], grand_final_format, probability_lookup)
-        rounds = [
-            {"name": "Quarter-finals", "matches": quarters},
-            {"name": "Semi-finals", "matches": [semi_1, semi_2]},
-            {"name": "Grand final", "matches": [final]},
-        ]
+        distributions = {i: {team: 1.0} for i, team in enumerate(teams)}
+        rounds = []
+        for name, stage, fixtures in playoff_layout(team_count):
+            matches = []
+            for label, left, right in fixtures:
+                match = bracket_match_payload(
+                    stage, label, distributions[left], distributions[right],
+                    grand_final_format if stage == "final" else series_format, probability_lookup,
+                    teams[picks[label]] if label in picks else None,
+                )
+                matches.append(match)
+                distributions[label] = match["outcomes"]
+            rounds.append({"name": name, "matches": matches})
         champion_probabilities = [
             {"team": team, "probability": probability}
-            for team, probability in sorted(final["outcomes"].items(), key=lambda item: item[1], reverse=True)
+            for team, probability in sorted(distributions["Grand final"].items(), key=lambda item: item[1], reverse=True)
         ]
 
     return {
@@ -1833,6 +1758,7 @@ def bracket_simulation_payload(request):
         "rounds": rounds,
         "champion_probabilities": champion_probabilities,
         "pickem_optimization": pickem_optimization,
+        "pickem_score": pickem_score,
         "matchup_count": len(matchup_cache),
         "unmatched_teams": unmatched_teams,
         "warning": unmatched_teams_warning(unmatched_teams),
@@ -2610,10 +2536,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self.send_json(result, status=status)
             except Exception as exc:
                 self.send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+        elif path == "/api/bracket/state":
+            try:
+                payload = self.read_request_json()
+                board = tournament_board(int(payload.get("format", 8)), payload.get("picks", {}))
+                self.send_json(board)
+            except (TypeError, ValueError) as exc:
+                self.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
         elif path == "/api/bracket/simulate":
             try:
                 payload = self.read_request_json()
-                print(f"[DEBUG] Raw incoming /api/bracket/simulate JSON payload: {payload}")
                 result, status = bracket_simulation_payload(payload)
                 self.send_json(result, status=status)
             except Exception as exc:

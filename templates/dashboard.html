@@ -206,10 +206,10 @@
                     <div class="panel-heading">
                         <div>
                             <h2>Bracket Simulator</h2>
-                            <p>Manual single-elimination playoff inputs.</p>
+                            <p>Enter the draw, choose known winners, and forecast the remaining matches.</p>
                         </div>
                         <div class="button-row">
-                            <button class="secondary-button" id="bracket-clear" type="button">Clear</button>
+                            <button class="secondary-button" id="bracket-clear" type="button">Clear tournament</button>
                             <button class="primary-button" id="bracket-run" type="submit">Simulate</button>
                         </div>
                     </div>
@@ -220,8 +220,8 @@
                             <select id="bracket-format" name="format">
                                 <option value="4">4-team playoff</option>
                                 <option value="6">6-team playoff</option>
-                                <option value="8" selected>8-team playoff</option>
-                                <option value="16">16-team Swiss (Major)</option>
+                                <option value="8">8-team playoff</option>
+                                <option value="16" selected>16-team Swiss (Major)</option>
                             </select>
                         </label>
                         <label id="bracket-series-format-wrapper">
@@ -271,15 +271,27 @@
                         <div id="bracket-liquipedia-error" class="bracket-hltv-error is-hidden" role="status" hidden></div>
                     </div>
 
+                    <details id="bracket-entrants" class="entrant-panel" open>
+                        <summary>Opening matchups</summary>
+                        <div id="bracket-roster"></div>
+                    </details>
                     <div class="bracket-board-heading">
                         <h2>Single Elimination Bracket</h2>
-                        <p id="bracket-summary">Enter teams in bracket order, then run a simulation.</p>
+                        <p id="bracket-summary" role="status">Enter teams in bracket order, then run a simulation.</p>
                         <div id="bracket-unmatched-warning" class="bracket-hltv-error is-hidden" role="alert" hidden></div>
                     </div>
-                    <div class="bracket-board" id="bracket-board">
+                    <div class="draw-toolbar">
+                        <span id="bracket-picked-count"></span>
+                        <div class="button-row">
+                            <button type="button" class="secondary-button" id="bracket-reset-picks">Reset winners</button>
+                        </div>
+                    </div>
+                    <div id="scenario-draw" aria-label="Tournament rounds"></div>
+                    <div id="stage-finishes"></div>
+                    <section id="card-editor" class="entrant-panel" hidden></section>
+                    <div id="bracket-board">
                     </div>
                 </form>
-
             </section>
 
             <section class="panel tab-panel" id="performance-panel">
@@ -367,6 +379,7 @@
         </div>
     </div>
 
+    <script src="/static/dashboard/bracket.js"></script>
     <script>
         const tabs = [...document.querySelectorAll(".tab")];
         const panels = {
@@ -381,7 +394,7 @@
             predictions: ["Upcoming Match Prediction Report", "Latest file: __PREDICTION_REPORT_LABEL__", "/reports/latest-predictions"],
             scraper: ["Scraper Pipeline", "Run update.py once or in its randomized loop.", null],
             playground: ["Prediction Playground", "Granular map, series, veto, forfeit, and team-stat calculations.", null],
-            bracket: ["Bracket Simulator", "Manual playoff bracket simulation.", null],
+            bracket: ["Bracket Simulator", "Swiss stages and single-elimination playoffs.", null],
             performance: ["Model Performance Report", "Shadow ledger calibration and betting performance.", "/reports/performance"],
             model: ["Model Details And Retraining", "Training metadata and live pipeline output.", null],
         };
@@ -584,7 +597,6 @@
         let bracketLastTeams = [];
         let bracketLastResult = null;
         let bracketLastEventLabel = "";
-        let bracketExpandedCards = new Set();
         let swissExpandedRecords = new Set();
         let selectedPickemIndex = 0;
 
@@ -655,10 +667,11 @@
                 <div class="pickem-card">
                     <div class="pickem-card-header">
                         <div class="pickem-header-main">
-                            <h4>Pick 'ems Strategy Optimizer</h4>
+                            <h4>Best cards from this position</h4>
                             <span class="subtle">${escapeText(subtitleText)}</span>
                         </div>
                         <div class="pickem-header-actions">
+                            <button class="secondary-button" type="button" id="use-pickem">Use this card</button>
                             <button class="secondary-button pickem-share-button" id="bracket-pickem-share" type="button" title="Generate a shareable PNG of this Pick'em combination">
                                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
@@ -1093,51 +1106,6 @@
             renderTeamStats(data);
         }
 
-        function bracketSlotLabels(count) {
-            if (count === 6) {
-                return [
-                    "Seed 1",
-                    "Seed 2",
-                    "Seed 3",
-                    "Seed 4",
-                    "Seed 5",
-                    "Seed 6",
-                ];
-            }
-            if (count === 4) {
-                return [
-                    "Semi-finalist 1",
-                    "Semi-finalist 2",
-                    "Semi-finalist 3",
-                    "Semi-finalist 4",
-                ];
-            }
-            if (count === 16) {
-                return Array.from({ length: 16 }, (_, index) => `Initial Seed ${index + 1}`);
-            }
-            return Array.from({ length: count }, (_, index) => `Bracket slot ${index + 1}`);
-        }
-
-        function matchOutcomeForTeam(match, teamName) {
-            if (!match || !teamName) return null;
-            const entry = Object.entries(match.outcomes || {}).find(([name]) => name === teamName);
-            return entry ? entry[1] : null;
-        }
-
-        function bracketInput(index, label, previous, match = null) {
-            const teamName = previous[index] || "";
-            const outcome = matchOutcomeForTeam(match, teamName);
-            return `
-                <div class="bracket-entry-row">
-                    <label class="bracket-inline-input">
-                        <span>${escapeText(label)}</span>
-                        <input class="bracket-team-input" data-bracket-slot="${index}" list="team-options" autocomplete="off" value="${escapeText(teamName)}" required>
-                    </label>
-                    <strong class="bracket-entry-probability">${outcome === null ? "" : pct(outcome)}</strong>
-                </div>
-            `;
-        }
-
         function bracketResultByLabel(label) {
             if (!bracketLastResult?.rounds) return null;
             for (const round of bracketLastResult.rounds) {
@@ -1161,115 +1129,16 @@
             return teams;
         }
 
-        function renderBracketResultDetails(match) {
-            if (!match) return "";
-            const topMatchups = (match.matchups || []).slice(0, 3).map(item => {
-                const rightWin = 1 - Number(item.team_a_win_probability || 0);
-                return `
-                    <div class="bracket-matchup-row">
-                        <span>${escapeText(item.team_a)} vs ${escapeText(item.team_b)}</span>
-                        <strong>${pct(item.team_a_win_probability)} / ${pct(rightWin)}</strong>
-                    </div>
-                `;
-            }).join("");
-            const probableWinner = Object.entries(match.outcomes || {}).sort((a, b) => b[1] - a[1])[0];
-            return `
-                <div class="bracket-result-details">
-                    ${probableWinner ? `<div class="bracket-result-winner"><span>Projected winner</span><strong>${escapeText(probableWinner[0])} ${pct(probableWinner[1])}</strong></div>` : ""}
-                    <div class="bracket-matchup-list">${topMatchups}</div>
-                </div>
-            `;
-        }
-
-        function renderProjectedSummary(match, allowedTeams = null) {
-            if (!match) return `<div class="bracket-projection-empty">Run simulation to populate likelihoods.</div>`;
-            const allowed = allowedTeams ? new Set(allowedTeams.filter(Boolean)) : null;
-            const rows = Object.entries(match.outcomes || {})
-                .filter(([team]) => !allowed || allowed.has(team))
-                .sort((a, b) => b[1] - a[1])
-                .map(([team, probability]) => `
-                    <div class="bracket-projection-row">
-                        <span>${escapeText(team)}</span>
-                        <strong>${pct(probability)}</strong>
-                    </div>
-                `).join("");
-            return rows || `<div class="bracket-projection-empty">No projected teams returned.</div>`;
-        }
-
-        function renderProjectedDetails(match, allowedLeft = null, allowedRight = null) {
-            if (!match) return "";
-            const left = allowedLeft ? new Set(allowedLeft.filter(Boolean)) : null;
-            const right = allowedRight ? new Set(allowedRight.filter(Boolean)) : null;
-            const rows = (match.matchups || [])
-                .filter(item => {
-                    if (!left || !right) return true;
-                    return left.has(item.team_a) && right.has(item.team_b);
-                })
-                .map(item => `
-                    <div class="bracket-matchup-row">
-                        <span>${escapeText(item.team_a)} vs ${escapeText(item.team_b)}</span>
-                        <strong>${pct(item.probability)}</strong>
-                    </div>
-                `).join("");
-            return `<div class="bracket-projection-details">${rows || `<div class="bracket-projection-empty">No possible matchups returned.</div>`}</div>`;
-        }
-
-        function projectedBracketCard(label, badge, match = null, body = "", options = {}) {
-            const isExpanded = bracketExpandedCards.has(label);
-            const allowedTeams = options.allowedTeams || null;
-            const allowedLeft = options.allowedLeft || null;
-            const allowedRight = options.allowedRight || null;
-            return `
-                <article class="bracket-match-card bracket-projected-card ${isExpanded ? "is-expanded" : ""}" data-bracket-card="${escapeText(label)}" role="button" tabindex="0" aria-expanded="${String(isExpanded)}">
-                    <div class="bracket-match-meta">
-                        <span>${escapeText(label)}</span>
-                        <strong>${escapeText(badge)}</strong>
-                    </div>
-                    ${body ? `<div class="bracket-input-pair">${body}</div>` : ""}
-                    <div class="bracket-projection-list">${renderProjectedSummary(match, allowedTeams)}</div>
-                    <div class="bracket-expand-hint">${isExpanded ? "Hide possible matchups" : "Show possible matchups"}</div>
-                    ${isExpanded ? renderProjectedDetails(match, allowedLeft, allowedRight) : ""}
-                </article>
-            `;
-        }
-
-        function bracketCard(label, badge, body, match = null, options = {}) {
-            return `
-                <article class="bracket-match-card editable">
-                    <div class="bracket-match-meta"><span>${escapeText(label)}</span><strong>${escapeText(badge)}</strong></div>
-                    <div class="bracket-input-pair">${body}</div>
-                    ${options.hideDetails ? "" : renderBracketResultDetails(match)}
-                </article>
-            `;
-        }
-
         function renderEditableBracket(forceTeams = null) {
             const board = document.getElementById("bracket-board");
-            if (!board) return;
             const count = Number(document.getElementById("bracket-format").value);
-            const previous = forceTeams || collectBracketTeams();
-            const labels = bracketSlotLabels(count);
-            const roundFormat = escapeText(document.getElementById("bracket-series-format").value.toUpperCase());
-            const finalFormat = escapeText(document.getElementById("bracket-grand-final-format").value.toUpperCase());
-            
-            // Dynamically update the board header text based on selected format
-            const headingEl = document.querySelector(".bracket-board-heading h2");
-            if (headingEl) {
-                if (count === 16) {
-                    headingEl.textContent = "16-Team Swiss Major Stage";
-                } else if (count === 6) {
-                    headingEl.textContent = "6-Team Playoff Bracket";
-                } else if (count === 4) {
-                    headingEl.textContent = "4-Team Playoff Bracket";
-                } else {
-                    headingEl.textContent = "8-Team Playoff Bracket";
-                }
-            }
-
+            const teams = forceTeams || collectBracketTeams();
+            renderRoster(count, teams);
+            renderScenario();
+            document.querySelector(".bracket-board-heading h2").textContent = count === 16
+                ? "Swiss stage" : `${count}-team playoff`;
+            board.innerHTML = "";
             if (count === 16) {
-                board.classList.add("swiss-board");
-
-                const roundOneFormat = document.getElementById("bracket-bo3-only").checked ? "BO3" : "BO1";
                 const swissIterations = bracketLastResult?.settings?.swiss_iterations;
 
                 // Helper to extract top teams sorted by probability of achieving a specific Swiss record
@@ -1344,15 +1213,7 @@
                     && Array.isArray(bracketLastResult.champion_probabilities)
                     && swissIterations > 0
                 );
-                if (!hasSwissResults) {
-                    outcomesHtml = `
-                        <div class="swiss-outcomes-empty">
-                            <div class="empty-state-icon">📊</div>
-                            <h3>Simulation Pending</h3>
-                            <p>Configure the initial seed matches on the left and click <strong>Simulate</strong> to run the Monte Carlo engine.</p>
-                        </div>
-                    `;
-                } else {
+                if (hasSwissResults) {
                     const pickemCardHtml = renderPickemCardHtml(swissIterations);
                     outcomesHtml = `
                         <div class="swiss-dashboard-container">
@@ -1364,6 +1225,8 @@
                             </header>
 
                             <div class="swiss-dashboard-layout">
+                                <!-- Pick 'ems Strategy Optimizer -->
+                                ${pickemCardHtml ? `<section class="swiss-dashboard-section pickem-section" id="pickem-section">${pickemCardHtml}</section>` : ""}
                                 <!-- Overall Standings Grid -->
                                 <section class="swiss-dashboard-section">
                                     <h4>Overall Qualification Standings</h4>
@@ -1408,141 +1271,18 @@
                                     </div>
                                 </section>
 
-                                <!-- Pick 'ems Strategy Optimizer -->
-                                ${pickemCardHtml ? `<section class="swiss-dashboard-section pickem-section" id="pickem-section">${pickemCardHtml}</section>` : ""}
+
                             </div>
                         </div>
                     `;
                 }
 
-                board.innerHTML = `
-                    <div class="swiss-input-column">
-                        <section class="bracket-round swiss-round">
-                            <h3>Round 1 Matches</h3>
-                            <div class="bracket-round-matches swiss-pool-matches">
-                                ${[1, 2, 3, 4, 5, 6, 7, 8].map(i => {
-                                    const slotA = i - 1;
-                                    const slotB = i - 1 + 8;
-                                    const label = `Match ${i}`;
-                                    const match = bracketResultByLabel(label);
-                                    const badge = match?.format ?? roundOneFormat;
-                                    return bracketCard(label, badge, `${bracketInput(slotA, labels[slotA], previous, match)}${bracketInput(slotB, labels[slotB], previous, match)}`, match, { hideDetails: true });
-                                }).join("")}
-                            </div>
-                        </section>
-                    </div>
-                    
-                    <div class="swiss-outcomes-dashboard">
-                        ${outcomesHtml}
-                    </div>
-                `;
-                return;
-            } else {
-                board.classList.remove("swiss-board");
+                board.innerHTML = outcomesHtml;
+            } else if (bracketLastResult) {
+                board.innerHTML = `<section class="entrant-panel"><h2>Title probabilities</h2>
+                    <div class="title-odds">${bracketLastResult.champion_probabilities.map(({team, probability}) =>
+                        `<div><span>${escapeText(team)}</span><strong>${pct(probability)}</strong></div>`).join("")}</div></section>`;
             }
-
-            if (count === 4) {
-                board.classList.add("four-team-board");
-            } else {
-                board.classList.remove("four-team-board");
-            }
-
-            if (count === 4) {
-                board.innerHTML = `
-                    <section class="bracket-round">
-                        <h3>Semi-finals</h3>
-                        <div class="bracket-round-matches">
-                            ${(() => {
-                                const match = bracketResultByLabel("Semi-final 1");
-                                return bracketCard("Semi-final 1", roundFormat, `${bracketInput(0, labels[0], previous, match)}${bracketInput(1, labels[1], previous, match)}`, match, { hideDetails: true });
-                            })()}
-                            ${(() => {
-                                const match = bracketResultByLabel("Semi-final 2");
-                                return bracketCard("Semi-final 2", roundFormat, `${bracketInput(2, labels[2], previous, match)}${bracketInput(3, labels[3], previous, match)}`, match, { hideDetails: true });
-                            })()}
-                        </div>
-                    </section>
-                    <section class="bracket-round">
-                        <h3>Grand final</h3>
-                        <div class="bracket-round-matches">
-                            ${projectedBracketCard("Grand final", finalFormat, bracketResultByLabel("Grand final"))}
-                        </div>
-                    </section>
-                `;
-                return;
-            }
-
-            if (count === 6) {
-                const semi1Left = [previous[0]];
-                const semi1Right = [previous[2], previous[5]];
-                const semi2Left = [previous[1]];
-                const semi2Right = [previous[3], previous[4]];
-                const semi1Teams = [...semi1Left, ...semi1Right];
-                const semi2Teams = [...semi2Left, ...semi2Right];
-                board.innerHTML = `
-                    <section class="bracket-round">
-                        <h3>Quarter-finals</h3>
-                        <div class="bracket-round-matches">
-                            ${(() => {
-                                const match = bracketResultByLabel("Quarter-final 1");
-                                return bracketCard("Quarter-final 1", roundFormat, `${bracketInput(2, labels[2], previous, match)}${bracketInput(5, labels[5], previous, match)}`, match, { hideDetails: true });
-                            })()}
-                            ${(() => {
-                                const match = bracketResultByLabel("Quarter-final 2");
-                                return bracketCard("Quarter-final 2", roundFormat, `${bracketInput(3, labels[3], previous, match)}${bracketInput(4, labels[4], previous, match)}`, match, { hideDetails: true });
-                            })()}
-                        </div>
-                    </section>
-                    <section class="bracket-round">
-                        <h3>Semi-finals</h3>
-                        <div class="bracket-round-matches">
-                            ${projectedBracketCard("Semi-final 1", "Bye", bracketResultByLabel("Semi-final 1"), bracketInput(0, `${labels[0]} (bye)`, previous), { allowedTeams: semi1Teams, allowedLeft: semi1Left, allowedRight: semi1Right })}
-                            ${projectedBracketCard("Semi-final 2", "Bye", bracketResultByLabel("Semi-final 2"), bracketInput(1, `${labels[1]} (bye)`, previous), { allowedTeams: semi2Teams, allowedLeft: semi2Left, allowedRight: semi2Right })}
-                        </div>
-                    </section>
-                    <section class="bracket-round">
-                        <h3>Grand final</h3>
-                        <div class="bracket-round-matches">
-                            ${projectedBracketCard("Grand final", finalFormat, bracketResultByLabel("Grand final"))}
-                        </div>
-                    </section>
-                `;
-                return;
-            }
-
-            const semi1Left = [previous[0], previous[1]];
-            const semi1Right = [previous[2], previous[3]];
-            const semi2Left = [previous[4], previous[5]];
-            const semi2Right = [previous[6], previous[7]];
-            const semi1Teams = [...semi1Left, ...semi1Right];
-            const semi2Teams = [...semi2Left, ...semi2Right];
-            board.innerHTML = `
-                <section class="bracket-round">
-                    <h3>Quarter-finals</h3>
-                    <div class="bracket-round-matches">
-                        ${[0, 2, 4, 6].map((slot, matchIndex) => `
-                            ${(() => {
-                                const label = `Quarter-final ${matchIndex + 1}`;
-                                const match = bracketResultByLabel(label);
-                                return bracketCard(label, roundFormat, `${bracketInput(slot, labels[slot], previous, match)}${bracketInput(slot + 1, labels[slot + 1], previous, match)}`, match, { hideDetails: true });
-                            })()}
-                        `).join("")}
-                    </div>
-                </section>
-                <section class="bracket-round">
-                    <h3>Semi-finals</h3>
-                    <div class="bracket-round-matches">
-                        ${projectedBracketCard("Semi-final 1", roundFormat, bracketResultByLabel("Semi-final 1"), "", { allowedTeams: semi1Teams, allowedLeft: semi1Left, allowedRight: semi1Right })}
-                        ${projectedBracketCard("Semi-final 2", roundFormat, bracketResultByLabel("Semi-final 2"), "", { allowedTeams: semi2Teams, allowedLeft: semi2Left, allowedRight: semi2Right })}
-                    </div>
-                </section>
-                <section class="bracket-round">
-                    <h3>Grand final</h3>
-                    <div class="bracket-round-matches">
-                        ${projectedBracketCard("Grand final", finalFormat, bracketResultByLabel("Grand final"))}
-                    </div>
-                </section>
-            `;
         }
 
         function showBracketWarning(message = "") {
@@ -1564,7 +1304,7 @@
             } else {
                 document.getElementById("bracket-summary").textContent = `${data.format}-team playoff, ${String(data.settings.series_format).toUpperCase()} through semis, ${String(data.settings.grand_final_format).toUpperCase()} final, ${fmtNumber(data.matchup_count)} possible matchups evaluated.`;
             }
-            renderEditableBracket();
+            renderEditableBracket(data.teams);
         }
 
         document.getElementById("playground-form").addEventListener("submit", async event => {
@@ -1612,33 +1352,18 @@
         });
 
         document.getElementById("playground-format").addEventListener("change", syncPlaygroundFields);
-        function resetBracketResults(message = null, keepTeams = false) {
-            if (!keepTeams) {
-                bracketLastTeams = collectBracketTeams();
-            }
-            bracketLastResult = null;
-            bracketExpandedCards = new Set();
-            swissExpandedRecords = new Set();
-            selectedPickemIndex = 0;
-            
-            const count = Number(document.getElementById("bracket-format").value);
-            const defaultMsg = count === 16 
-                ? "Enter 16 teams in their initial seed order, then run a simulation." 
-                : "Enter teams in bracket order, then run a simulation.";
-            
-            document.getElementById("bracket-summary").textContent = message || defaultMsg;
-            document.getElementById("bracket-board").classList.remove("is-running");
-            renderEditableBracket(keepTeams ? bracketLastTeams : null);
+        document.getElementById("bracket-format").addEventListener("change", () => {
+            syncBracketFields();
+            loadTournament();
+        });
+        for (const id of ["bracket-series-format", "bracket-grand-final-format", "bracket-bo3-only", "bracket-iters", "bracket-swiss-iters", "bracket-threshold"]) {
+            document.getElementById(id).addEventListener("input", () => {
+                invalidateForecast();
+                renderScenario();
+                saveTournament();
+            });
         }
 
-        document.getElementById("bracket-format").addEventListener("change", () => {
-            resetBracketResults();
-            syncBracketFields();
-        });
-        document.getElementById("bracket-series-format").addEventListener("change", () => resetBracketResults());
-        document.getElementById("bracket-grand-final-format").addEventListener("change", () => resetBracketResults());
-        document.getElementById("bracket-bo3-only").addEventListener("change", () => resetBracketResults());
-        
         const liquipediaUrlInput = document.getElementById("bracket-liquipedia-url");
         const liquipediaFetchButton = document.getElementById("bracket-liquipedia-fetch");
         const liquipediaLinkList = document.getElementById("bracket-liquipedia-links");
@@ -1779,6 +1504,7 @@
 
             showLiquipediaError();
             const originalText = liquipediaFetchButton.textContent;
+            const revision = forecastRevision;
             setLiquipediaBusy(true);
             liquipediaFetchButton.textContent = refresh ? "Refreshing..." : "Fetching...";
 
@@ -1797,7 +1523,7 @@
                     throw new Error("Liquipedia response did not return exactly 16 teams.");
                 }
 
-                bracketLastTeams = data.teams;
+                if (bracketSize() !== 16 || revision !== forecastRevision) return;
                 bracketLastEventLabel = liquipediaLinkOptions(url)[0]?.[1] || "";
                 const bo3OnlyInput = document.getElementById("bracket-bo3-only");
                 if (bo3OnlyInput) {
@@ -1806,7 +1532,7 @@
                         bo3OnlyInput.checked = stageMatch[1] === "3";
                     }
                 }
-                resetBracketResults(null, true);
+                replaceEntrants(data.teams);
                 if (data.saved_links) {
                     savedLiquipediaLinks = data.saved_links;
                     liquipediaUrlInput.value = "";
@@ -1834,24 +1560,9 @@
         renderLiquipediaLinks();
 
         document.getElementById("bracket-clear").addEventListener("click", () => {
-            bracketLastTeams = [];
-            bracketLastResult = null;
             bracketLastEventLabel = "";
-            bracketExpandedCards = new Set();
-            swissExpandedRecords = new Set();
-            
-            const bo3OnlyInput = document.getElementById("bracket-bo3-only");
-            if (bo3OnlyInput) {
-                bo3OnlyInput.checked = false;
-            }
-            
-            const count = Number(document.getElementById("bracket-format").value);
-            document.getElementById("bracket-summary").textContent = count === 16 
-                ? "Enter 16 teams in their initial seed order, then run a simulation." 
-                : "Enter teams in bracket order, then run a simulation.";
-                
-            document.getElementById("bracket-board").classList.remove("is-running");
-            renderEditableBracket();
+            replaceEntrants([]);
+            document.getElementById("bracket-entrants").open = true;
         });
         let pickemShareBlob = null;
         let pickemShareUrl = null;
@@ -2336,12 +2047,11 @@
             }
         });
 
-        document.getElementById("bracket-board").addEventListener("input", event => {
-            if (event.target.classList.contains("bracket-team-input")) {
-                bracketLastEventLabel = "";
-            }
-        });
         document.getElementById("bracket-board").addEventListener("click", event => {
+            if (event.target.closest("#use-pickem")) {
+                useSuggestedCard();
+                return;
+            }
             const rankBtn = event.target.closest(".pickem-rank-btn");
             if (rankBtn) {
                 const nextIndex = Number(rankBtn.dataset.pickemRank);
@@ -2377,77 +2087,14 @@
                 }
             }
 
-            const card = event.target.closest(".bracket-projected-card");
-            if (!card) return;
-            if (event.target.closest("input, select, textarea, button, label")) return;
-            const label = card.dataset.bracketCard;
-            if (!label) return;
-            if (bracketExpandedCards.has(label)) {
-                bracketExpandedCards.delete(label);
-            } else {
-                bracketExpandedCards.add(label);
-            }
-            renderEditableBracket();
         });
         document.getElementById("bracket-board").addEventListener("keydown", event => {
-            if (!["Enter", " "].includes(event.key)) return;
-            const card = event.target.closest(".bracket-projected-card, .swiss-record-card.clickable");
-            if (!card) return;
-            event.preventDefault();
-            card.click();
-        });
-        document.getElementById("bracket-form").addEventListener("submit", async event => {
-            event.preventDefault();
-            const button = document.getElementById("bracket-run");
-            const originalButtonText = button.textContent;
-            button.disabled = true;
-            button.textContent = "Simulating...";
-            const board = document.getElementById("bracket-board");
-            const formatInput = document.getElementById("bracket-format");
-            const bo3OnlyInput = document.getElementById("bracket-bo3-only");
-            const body = {
-                format: formatInput.value,
-                series_format: formatInput.value === "16" ? "bo3" : document.getElementById("bracket-series-format").value,
-                grand_final_format: document.getElementById("bracket-grand-final-format").value,
-                veto_iters: document.getElementById("bracket-iters").value,
-                threshold: document.getElementById("bracket-threshold").value,
-                bo3_only: bo3OnlyInput.checked,
-                teams: collectBracketTeams(),
-            };
-            if (body.format === "16") {
-                body.swiss_iters = document.getElementById("bracket-swiss-iters").value;
-            }
-            bracketLastTeams = body.teams;
-            board.classList.add("is-running");
-            showBracketWarning();
-            document.getElementById("bracket-summary").textContent = "Simulating bracket...";
-            try {
-                const response = await fetch("/api/bracket/simulate", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify(body),
-                });
-                const raw = await response.text();
-                if (formatInput.value !== body.format || (body.format === "16" && bo3OnlyInput.checked !== body.bo3_only)) {
-                    return;
-                }
-                let data;
-                try {
-                    data = JSON.parse(raw);
-                } catch {
-                    data = { error: "Bracket endpoint returned an unexpected response." };
-                }
-                if (!response.ok) {
-                    document.getElementById("bracket-summary").textContent = data.error || "Simulation failed.";
-                    return;
-                }
-                renderBracket(data);
-            } finally {
-                button.disabled = false;
-                button.textContent = originalButtonText;
-                board.classList.remove("is-running");
+            if (["Enter", " "].includes(event.key) && event.target.matches(".swiss-record-card.clickable")) {
+                event.preventDefault();
+                event.target.click();
             }
         });
+        document.getElementById("bracket-form").addEventListener("submit", runScenario);
         document.getElementById("playground-advanced-toggle").addEventListener("click", () => {
             const fields = document.getElementById("playground-advanced-fields");
             const button = document.getElementById("playground-advanced-toggle");
@@ -2673,7 +2320,8 @@
         setInterval(tickClock, 1000);
         tickClock();
         loadModelInfo();
-        renderEditableBracket();
+        syncBracketFields();
+        loadTournament();
         loadPlaygroundOptions();
         loadScraperStatus();
         connectScraperEvents();
