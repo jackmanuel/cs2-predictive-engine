@@ -279,8 +279,51 @@ function drawSwissConnectors() {
     svg.innerHTML = lines.join("");
 }
 
+function drawPlayoffConnectors() {
+    const draw = byId("scenario-draw");
+    if (!draw?.classList.contains("is-playoff")) return;
+    const stage = draw.querySelector(".playoff-stage");
+    const svg = stage?.querySelector(".playoff-connectors");
+    if (!stage || !svg) return;
+    const stageRect = stage.getBoundingClientRect();
+    if (!stageRect.width || !stageRect.height) return;
+    svg.setAttribute("viewBox", `0 0 ${stageRect.width} ${stageRect.height}`);
+    svg.setAttribute("width", stageRect.width);
+    svg.setAttribute("height", stageRect.height);
+    const byFixtureId = new Map(
+        [...stage.querySelectorAll(".draw-fixture[data-fixture-id]")].map(el => [el.dataset.fixtureId, el]),
+    );
+    const paths = [];
+    for (const targetEl of byFixtureId.values()) {
+        const sources = (targetEl.dataset.sources || "").split("|").filter(Boolean);
+        if (!sources.length) continue;
+        const toRect = targetEl.getBoundingClientRect();
+        const x2 = toRect.left - stageRect.left;
+        const y2 = toRect.top + toRect.height / 2 - stageRect.top;
+        for (const sourceId of sources) {
+            const fromEl = byFixtureId.get(sourceId);
+            if (!fromEl) continue;
+            const fromRect = fromEl.getBoundingClientRect();
+            const x1 = fromRect.right - stageRect.left;
+            const y1 = fromRect.top + fromRect.height / 2 - stageRect.top;
+            const midX = (x1 + x2) / 2;
+            const d = Math.abs(y1 - y2) < 1
+                ? `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`
+                : `M ${x1.toFixed(1)} ${y1.toFixed(1)} H ${midX.toFixed(1)} V ${y2.toFixed(1)} H ${x2.toFixed(1)}`;
+            paths.push(`<path class="playoff-connector" d="${d}" />`);
+        }
+    }
+    svg.innerHTML = paths.join("");
+}
+
 if (typeof ResizeObserver !== "undefined" && byId("scenario-draw")) {
-    new ResizeObserver(() => drawSwissConnectors()).observe(byId("scenario-draw"));
+    new ResizeObserver(() => {
+        drawSwissConnectors();
+        drawPlayoffConnectors();
+    }).observe(byId("scenario-draw"));
+}
+if (byId("scenario-draw")) {
+    byId("scenario-draw").addEventListener("toggle", () => requestAnimationFrame(drawPlayoffConnectors), true);
 }
 
 function renderScenario() {
@@ -295,6 +338,7 @@ function renderScenario() {
     const finishes = byId("stage-finishes");
     const isSwiss = bracketSize() === 16;
     draw.classList.toggle("is-swiss", isSwiss);
+    draw.classList.toggle("is-playoff", !isSwiss);
     if (isSwiss) {
         draw.style.removeProperty("--rounds");
         draw.innerHTML = renderSwissStage(teams, name);
@@ -302,26 +346,36 @@ function renderScenario() {
         finishes.replaceChildren();
         requestAnimationFrame(drawSwissConnectors);
     } else {
-        draw.style.setProperty("--rounds", scenario?.rounds.length || 1);
-        draw.innerHTML = (scenario?.rounds || []).map(round => {
-            return `<section class="draw-round"><h3>${round.name}</h3>${round.matches.map(match => {
-                if (!match.id) return '<div class="pending-fixture" aria-label="Matchup pending">Awaiting results</div>';
-                let body = match.sides.map((side, index) => side.length === 1 ? button(match.id, side[0])
-                    : `<label class="advance-choice"><span>Winner of ${escapeText(match.sources[index])}</span>
-                        <select data-advance="${match.id}" aria-label="Advance a team through ${match.id}">
-                        <option value="">Advance a team…</option>${side.filter(i => teams[i]?.trim()).map(i =>
-                            `<option value="${i}">${name(i)}</option>`).join("")}</select></label>`).join("");
-                const forecast = bracketResultByLabel(match.id);
-                if (forecast) {
-                    body += `<details class="fixture-forecast"><summary>Win probabilities</summary>${
-                        Object.entries(forecast.outcomes).sort((a,b) => b[1]-a[1]).map(([team, prob]) =>
-                            `<div><span>${escapeText(team)}</span><strong>${pct(prob)}</strong></div>`).join("")}</details>`;
-                }
-                return `<div class="draw-fixture"><h4>${match.id}</h4>${body}</div>`;
-            }).join("")}</section>`;
-        }).join("");
-        finishes.hidden = false;
-        finishes.innerHTML = stageFinishes(scenario?.records || [], name);
+        const rounds = scenario?.rounds || [];
+        const roundFormat = byId("bracket-series-format").value.toUpperCase();
+        const finalFormat = byId("bracket-grand-final-format").value.toUpperCase();
+        draw.style.removeProperty("--rounds");
+        draw.innerHTML = `<div class="playoff-stage" style="--rounds:${rounds.length || 1}">
+            <svg class="playoff-connectors" aria-hidden="true"></svg>
+            <div class="playoff-columns">${rounds.map(round => {
+                return `<section class="draw-round playoff-round"><h3>${round.name}</h3><div class="playoff-round-matches">${round.matches.map(match => {
+                    if (!match.id) return '<div class="pending-fixture" aria-label="Matchup pending">Awaiting results</div>';
+                    let body = match.sides.map((side, index) => side.length === 1 ? button(match.id, side[0])
+                        : `<label class="advance-choice"><span>Winner of ${escapeText(match.sources[index])}</span>
+                            <select data-advance="${match.id}" aria-label="Advance a team through ${match.id}">
+                            <option value="">Advance a team…</option>${side.filter(i => teams[i]?.trim()).map(i =>
+                                `<option value="${i}">${name(i)}</option>`).join("")}</select></label>`).join("");
+                    const forecast = bracketResultByLabel(match.id);
+                    if (forecast) {
+                        body += `<details class="fixture-forecast"><summary>Win probabilities</summary>${
+                            Object.entries(forecast.outcomes).sort((a,b) => b[1]-a[1]).map(([team, prob]) =>
+                                `<div><span>${escapeText(team)}</span><strong>${pct(prob)}</strong></div>`).join("")}</details>`;
+                    }
+                    const matchSources = (match.sources || []).filter(src => typeof src === "string").join("|");
+                    const matchFormat = match.id === "Grand final" ? finalFormat : roundFormat;
+                    return `<div class="draw-fixture" data-fixture-id="${escapeText(match.id)}" data-sources="${escapeText(matchSources)}">
+                        <h4><span>${escapeText(match.id)}</span><small>${matchFormat}</small></h4>${body}</div>`;
+                }).join("")}</div></section>`;
+            }).join("")}</div>
+        </div>`;
+        finishes.hidden = true;
+        finishes.replaceChildren();
+        requestAnimationFrame(drawPlayoffConnectors);
     }
     renderCardEditor(teams);
 }
