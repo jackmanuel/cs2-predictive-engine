@@ -1476,6 +1476,200 @@ def optimize_pickem(teams, run_records, iters, top_k=10):
     }
 
 
+def optimize_playoff_pickem(teams, series_format, grand_final_format, probability_lookup, top_k=10):
+    if len(teams) != 8 or top_k <= 0:
+        return None
+
+    qf_matchups = (
+        (teams[0], teams[1]),
+        (teams[2], teams[3]),
+        (teams[4], teams[5]),
+        (teams[6], teams[7]),
+    )
+    qf_probs = [probability_lookup(left, right, series_format) for left, right in qf_matchups]
+
+    outcomes = []
+    for mask in range(128):
+        p = 1.0
+        qf_winners = []
+        for idx, (left, right) in enumerate(qf_matchups):
+            bit = (mask >> idx) & 1
+            prob_left = qf_probs[idx]
+            if bit == 0:
+                qf_winners.append(left)
+                p *= prob_left
+            else:
+                qf_winners.append(right)
+                p *= 1.0 - prob_left
+
+        sf1_prob = probability_lookup(qf_winners[0], qf_winners[1], series_format)
+        if ((mask >> 4) & 1) == 0:
+            sf1_winner = qf_winners[0]
+            p *= sf1_prob
+        else:
+            sf1_winner = qf_winners[1]
+            p *= 1.0 - sf1_prob
+
+        sf2_prob = probability_lookup(qf_winners[2], qf_winners[3], series_format)
+        if ((mask >> 5) & 1) == 0:
+            sf2_winner = qf_winners[2]
+            p *= sf2_prob
+        else:
+            sf2_winner = qf_winners[3]
+            p *= 1.0 - sf2_prob
+
+        gf_prob = probability_lookup(sf1_winner, sf2_winner, grand_final_format)
+        if ((mask >> 6) & 1) == 0:
+            gf_winner = sf1_winner
+            p *= gf_prob
+        else:
+            gf_winner = sf2_winner
+            p *= 1.0 - gf_prob
+
+        outcomes.append(
+            (
+                p,
+                qf_winners[0],
+                qf_winners[1],
+                qf_winners[2],
+                qf_winners[3],
+                sf1_winner,
+                sf2_winner,
+                gf_winner,
+            )
+        )
+
+    evaluated = []
+    for cand_mask in range(128):
+        p_qf = [
+            qf_matchups[idx][0] if ((cand_mask >> idx) & 1) == 0 else qf_matchups[idx][1]
+            for idx in range(4)
+        ]
+        p_sf1 = p_qf[0] if ((cand_mask >> 4) & 1) == 0 else p_qf[1]
+        p_sf2 = p_qf[2] if ((cand_mask >> 5) & 1) == 0 else p_qf[3]
+        p_gf = p_sf1 if ((cand_mask >> 6) & 1) == 0 else p_sf2
+
+        expected_challenges = 0.0
+        diamond_prob = 0.0
+        qf_challenge_prob = 0.0
+        sf_challenge_prob = 0.0
+        gf_challenge_prob = 0.0
+        expected_correct = 0.0
+        challenge_dist = {"0": 0.0, "1": 0.0, "2": 0.0, "3": 0.0}
+
+        for prob, w_qf1, w_qf2, w_qf3, w_qf4, w_sf1, w_sf2, w_gf in outcomes:
+            qf_hits = (
+                (p_qf[0] == w_qf1)
+                + (p_qf[1] == w_qf2)
+                + (p_qf[2] == w_qf3)
+                + (p_qf[3] == w_qf4)
+            )
+            sf_hits = (p_sf1 == w_sf1) + (p_sf2 == w_sf2)
+            gf_hit = 1 if p_gf == w_gf else 0
+
+            pass_qf = qf_hits >= 2
+            pass_sf = sf_hits >= 1
+            pass_gf = gf_hit == 1
+            challenges_passed = int(pass_qf) + int(pass_sf) + int(pass_gf)
+
+            expected_challenges += prob * challenges_passed
+            if pass_qf and pass_sf and pass_gf:
+                diamond_prob += prob
+            if pass_qf:
+                qf_challenge_prob += prob
+            if pass_sf:
+                sf_challenge_prob += prob
+            if pass_gf:
+                gf_challenge_prob += prob
+            expected_correct += prob * (qf_hits + sf_hits + gf_hit)
+            challenge_dist[str(challenges_passed)] += prob
+
+        evaluated.append(
+            {
+                "expected_challenges": float(expected_challenges),
+                "diamond_probability": float(diamond_prob),
+                "qf_challenge_probability": float(qf_challenge_prob),
+                "sf_challenge_probability": float(sf_challenge_prob),
+                "gf_challenge_probability": float(gf_challenge_prob),
+                "expected_correct": float(expected_correct),
+                "challenge_distribution": {k: float(v) for k, v in challenge_dist.items()},
+                "qf_picks": tuple(p_qf),
+                "sf_picks": (p_sf1, p_sf2),
+                "gf_pick": p_gf,
+            }
+        )
+
+    def format_ranked(items):
+        return [
+            {
+                "rank": rank_idx,
+                "expected_challenges": item["expected_challenges"],
+                "diamond_probability": item["diamond_probability"],
+                "qf_challenge_probability": item["qf_challenge_probability"],
+                "sf_challenge_probability": item["sf_challenge_probability"],
+                "gf_challenge_probability": item["gf_challenge_probability"],
+                "expected_correct": item["expected_correct"],
+                "challenge_distribution": dict(item["challenge_distribution"]),
+                "picks": {
+                    "quarterfinals": list(item["qf_picks"]),
+                    "semifinals": list(item["sf_picks"]),
+                    "grand_final": item["gf_pick"],
+                },
+            }
+            for rank_idx, item in enumerate(items[:top_k], start=1)
+        ]
+
+    by_expected = sorted(
+        evaluated,
+        key=lambda x: (
+            -round(x["expected_challenges"], 12),
+            -round(x["diamond_probability"], 12),
+            -round(x["expected_correct"], 12),
+            x["qf_picks"],
+            x["sf_picks"],
+            x["gf_pick"],
+        ),
+    )
+    by_diamond = sorted(
+        evaluated,
+        key=lambda x: (
+            -round(x["diamond_probability"], 12),
+            -round(x["expected_challenges"], 12),
+            -round(x["expected_correct"], 12),
+            x["qf_picks"],
+            x["sf_picks"],
+            x["gf_pick"],
+        ),
+    )
+
+    top_expected = format_ranked(by_expected)
+    top_diamond = format_ranked(by_diamond)
+    best = top_expected[0]
+
+    return {
+        "type": "playoff",
+        "default_mode": "expected_challenges",
+        "total_brackets_evaluated": 128,
+        "modes": {
+            "expected_challenges": {
+                "label": "Maximize Challenges",
+                "top_combinations": top_expected,
+            },
+            "diamond": {
+                "label": "Maximize Diamond",
+                "top_combinations": top_diamond,
+            },
+        },
+        "expected_challenges": best["expected_challenges"],
+        "diamond_probability": best["diamond_probability"],
+        "qf_challenge_probability": best["qf_challenge_probability"],
+        "sf_challenge_probability": best["sf_challenge_probability"],
+        "gf_challenge_probability": best["gf_challenge_probability"],
+        "expected_correct": best["expected_correct"],
+        "picks": best["picks"],
+    }
+
+
 def simulate_swiss_stage(teams, series_format, threshold, iters, probability_lookup, bo3_only=False):
     import random
     
@@ -1816,6 +2010,9 @@ def bracket_simulation_payload(request):
             {"team": team, "probability": probability}
             for team, probability in sorted(final["outcomes"].items(), key=lambda item: item[1], reverse=True)
         ]
+        pickem_optimization = optimize_playoff_pickem(
+            teams, series_format, grand_final_format, probability_lookup
+        )
 
     return {
         "format": team_count,

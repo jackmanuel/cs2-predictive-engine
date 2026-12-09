@@ -530,3 +530,188 @@ def test_swiss_ignores_hidden_playoff_series_format(monkeypatch):
                 pool = match["pool"]
                 expected_fmt = "BO3" if pool in {"2-0", "0-2", "2-1", "1-2", "2-2"} else "BO1"
                 assert match["format"] == expected_fmt, f"{stale_format} leaked into pool {pool}"
+
+
+def test_optimize_playoff_pickem_deterministic_bracket():
+    teams = [f"T{i}" for i in range(1, 9)]
+
+    def left_always_wins(team_a, team_b, match_format):
+        return 1.0 if int(team_a[1:]) < int(team_b[1:]) else 0.0
+
+    result = dashboard_server.optimize_playoff_pickem(teams, "bo3", "bo5", left_always_wins)
+    assert result["type"] == "playoff"
+    assert result["default_mode"] == "expected_challenges"
+    assert result["total_brackets_evaluated"] == 128
+    assert result["expected_challenges"] == 3.0
+    assert result["diamond_probability"] == 1.0
+    assert result["qf_challenge_probability"] == 1.0
+    assert result["sf_challenge_probability"] == 1.0
+    assert result["gf_challenge_probability"] == 1.0
+    assert result["expected_correct"] == 7.0
+    assert result["picks"] == {
+        "quarterfinals": ["T1", "T3", "T5", "T7"],
+        "semifinals": ["T1", "T5"],
+        "grand_final": "T1",
+    }
+    top_expected = result["modes"]["expected_challenges"]["top_combinations"][0]
+    assert top_expected["challenge_distribution"]["3"] == 1.0
+
+
+def test_optimize_playoff_pickem_exactness_and_dependencies():
+    teams = [f"T{i}" for i in range(1, 9)]
+    probs = {
+        ("T1", "T2", "bo3"): 0.65,
+        ("T3", "T4", "bo3"): 0.72,
+        ("T5", "T6", "bo3"): 0.58,
+        ("T7", "T8", "bo3"): 0.81,
+        ("T1", "T3", "bo3"): 0.54,
+        ("T1", "T4", "bo3"): 0.68,
+        ("T2", "T3", "bo3"): 0.41,
+        ("T2", "T4", "bo3"): 0.55,
+        ("T5", "T7", "bo3"): 0.47,
+        ("T5", "T8", "bo3"): 0.73,
+        ("T6", "T7", "bo3"): 0.39,
+        ("T6", "T8", "bo3"): 0.62,
+    }
+
+    def lookup(team_a, team_b, match_format):
+        if (team_a, team_b, match_format) in probs:
+            return probs[(team_a, team_b, match_format)]
+        if (team_b, team_a, match_format) in probs:
+            return 1.0 - probs[(team_b, team_a, match_format)]
+        idx_a = int(team_a[1:])
+        idx_b = int(team_b[1:])
+        base = 0.63 if idx_a < idx_b else 0.37
+        return base + 0.04 if match_format == "bo5" and idx_a < idx_b else base
+
+    result = dashboard_server.optimize_playoff_pickem(teams, "bo3", "bo5", lookup, top_k=10)
+    assert len(result["modes"]["expected_challenges"]["top_combinations"]) == 10
+    assert len(result["modes"]["diamond"]["top_combinations"]) == 10
+
+    for mode_key in ("expected_challenges", "diamond"):
+        combos = result["modes"][mode_key]["top_combinations"]
+        for expected_rank, combo in enumerate(combos, start=1):
+            assert combo["rank"] == expected_rank
+            dist_sum = sum(combo["challenge_distribution"].values())
+            assert abs(dist_sum - 1.0) < 1e-12
+            dist_expected = sum(int(k) * v for k, v in combo["challenge_distribution"].items())
+            assert abs(combo["expected_challenges"] - dist_expected) < 1e-12
+            linearity_sum = (
+                combo["qf_challenge_probability"]
+                + combo["sf_challenge_probability"]
+                + combo["gf_challenge_probability"]
+            )
+            assert abs(combo["expected_challenges"] - linearity_sum) < 1e-12
+            assert combo["diamond_probability"] <= (
+                min(
+                    combo["qf_challenge_probability"],
+                    combo["sf_challenge_probability"],
+                    combo["gf_challenge_probability"],
+                )
+                + 1e-12
+            )
+
+    # Independently brute-force verify the #1 Diamond bracket across all 128 outcomes.
+    best_diamond = result["modes"]["diamond"]["top_combinations"][0]
+    p_qf = best_diamond["picks"]["quarterfinals"]
+    p_sf = best_diamond["picks"]["semifinals"]
+    p_gf = best_diamond["picks"]["grand_final"]
+    brute_diamond = 0.0
+    brute_expected = 0.0
+    for q0 in (teams[0], teams[1]):
+        pq0 = lookup(teams[0], teams[1], "bo3") if q0 == teams[0] else 1.0 - lookup(teams[0], teams[1], "bo3")
+        for q1 in (teams[2], teams[3]):
+            pq1 = lookup(teams[2], teams[3], "bo3") if q1 == teams[2] else 1.0 - lookup(teams[2], teams[3], "bo3")
+            for q2 in (teams[4], teams[5]):
+                pq2 = lookup(teams[4], teams[5], "bo3") if q2 == teams[4] else 1.0 - lookup(teams[4], teams[5], "bo3")
+                for q3 in (teams[6], teams[7]):
+                    pq3 = lookup(teams[6], teams[7], "bo3") if q3 == teams[6] else 1.0 - lookup(teams[6], teams[7], "bo3")
+                    for s0 in (q0, q1):
+                        ps0 = lookup(q0, q1, "bo3") if s0 == q0 else 1.0 - lookup(q0, q1, "bo3")
+                        for s1 in (q2, q3):
+                            ps1 = lookup(q2, q3, "bo3") if s1 == q2 else 1.0 - lookup(q2, q3, "bo3")
+                            for gf in (s0, s1):
+                                pgf = lookup(s0, s1, "bo5") if gf == s0 else 1.0 - lookup(s0, s1, "bo5")
+                                prob = pq0 * pq1 * pq2 * pq3 * ps0 * ps1 * pgf
+                                qf_hits = (p_qf[0] == q0) + (p_qf[1] == q1) + (p_qf[2] == q2) + (p_qf[3] == q3)
+                                sf_hits = (p_sf[0] == s0) + (p_sf[1] == s1)
+                                gf_hit = 1 if p_gf == gf else 0
+                                ch = int(qf_hits >= 2) + int(sf_hits >= 1) + gf_hit
+                                brute_expected += prob * ch
+                                if ch == 3:
+                                    brute_diamond += prob
+
+    assert abs(best_diamond["diamond_probability"] - brute_diamond) < 1e-12
+    assert abs(best_diamond["expected_challenges"] - brute_expected) < 1e-12
+
+
+def test_optimize_playoff_pickem_mode_divergence():
+    teams = [f"T{i}" for i in range(1, 9)]
+    probs = {
+        ("T1", "T2"): 0.99,
+        ("T3", "T4"): 0.50,
+        ("T5", "T6"): 0.55,
+        ("T7", "T8"): 0.50,
+        ("T1", "T3"): 0.52,
+        ("T1", "T4"): 0.52,
+        ("T2", "T3"): 0.10,
+        ("T2", "T4"): 0.10,
+        ("T5", "T7"): 0.98,
+        ("T5", "T8"): 0.98,
+        ("T6", "T7"): 0.10,
+        ("T6", "T8"): 0.10,
+        ("T1", "T5"): 0.65,
+        ("T1", "T6"): 0.99,
+        ("T1", "T7"): 0.99,
+        ("T1", "T8"): 0.99,
+        ("T3", "T5"): 0.01,
+        ("T3", "T6"): 0.90,
+        ("T3", "T7"): 0.90,
+        ("T3", "T8"): 0.90,
+        ("T4", "T5"): 0.01,
+        ("T4", "T6"): 0.90,
+        ("T4", "T7"): 0.90,
+        ("T4", "T8"): 0.90,
+        ("T2", "T5"): 0.01,
+    }
+
+    def lookup(team_a, team_b, match_format):
+        if (team_a, team_b) in probs:
+            return probs[(team_a, team_b)]
+        if (team_b, team_a) in probs:
+            return 1.0 - probs[(team_b, team_a)]
+        return 0.5
+
+    result = dashboard_server.optimize_playoff_pickem(teams, "bo3", "bo5", lookup)
+    best_expected = result["modes"]["expected_challenges"]["top_combinations"][0]
+    best_diamond = result["modes"]["diamond"]["top_combinations"][0]
+
+    assert best_expected["picks"] != best_diamond["picks"]
+    assert best_expected["expected_challenges"] > best_diamond["expected_challenges"]
+    assert best_diamond["diamond_probability"] > best_expected["diamond_probability"]
+
+
+def test_bracket_simulation_payload_playoff_pickem_only_for_eight_teams(monkeypatch):
+    def fake_series(team_a, team_b, **kwargs):
+        probability = 0.7 if team_a < team_b else 0.3
+        return {"expected_win_prob": probability}
+
+    monkeypatch.setattr(dashboard_server, "get_playground_predictor_context", lambda: object())
+    monkeypatch.setattr(model.predict, "calculate_expected_series_win", fake_series)
+
+    teams_8 = ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf", "Hotel"]
+    payload_8, status_8 = dashboard_server.bracket_simulation_payload(
+        {"format": "8", "series_format": "bo3", "grand_final_format": "bo5", "teams": teams_8, "iters": 100}
+    )
+    assert status_8 == HTTPStatus.OK
+    assert payload_8["pickem_optimization"]["type"] == "playoff"
+    assert set(payload_8["pickem_optimization"]["modes"]) == {"expected_challenges", "diamond"}
+    assert len(payload_8["pickem_optimization"]["modes"]["expected_challenges"]["top_combinations"]) == 10
+    assert len(payload_8["pickem_optimization"]["modes"]["diamond"]["top_combinations"]) == 10
+
+    for fmt, count in (("4", 4), ("6", 6)):
+        payload, status = dashboard_server.bracket_simulation_payload(
+            {"format": fmt, "series_format": "bo3", "grand_final_format": "bo5", "teams": teams_8[:count], "iters": 100}
+        )
+        assert status == HTTPStatus.OK
+        assert payload["pickem_optimization"] is None

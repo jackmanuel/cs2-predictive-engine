@@ -71,3 +71,6 @@ def test_dashboard_html_injects_code_commit_and_pickem_share_controls(monkeypatc
     assert "pickem-rank-btn" in html
     assert "getPickemCombinations" in html
     assert "renderPickemCardHtml" in html
+    assert "renderPlayoffPickemCardHtml" in html
+    assert "data-playoff-pickem-mode" in html
+    assert "data-playoff-pickem-rank" in html

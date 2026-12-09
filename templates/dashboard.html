@@ -587,6 +587,8 @@
         let bracketExpandedCards = new Set();
         let swissExpandedRecords = new Set();
         let selectedPickemIndex = 0;
+        let selectedPlayoffPickemMode = "expected_challenges";
+        let selectedPlayoffPickemIndex = 0;
 
         function getPickemCombinations() {
             const pickem = bracketLastResult?.pickem_optimization;
@@ -724,6 +726,185 @@
                                         </div>
                                     `;
                                 }).join("")}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function getPlayoffPickemCombinations(mode = selectedPlayoffPickemMode) {
+            const pickem = bracketLastResult?.pickem_optimization;
+            if (!pickem || pickem.type !== "playoff") return [];
+            const modeData = pickem.modes?.[mode];
+            if (Array.isArray(modeData?.top_combinations) && modeData.top_combinations.length) {
+                return modeData.top_combinations;
+            }
+            return [];
+        }
+
+        function getActivePlayoffPickemCombination() {
+            const pickem = bracketLastResult?.pickem_optimization;
+            if (!pickem || pickem.type !== "playoff") return null;
+            const mode = pickem.modes?.[selectedPlayoffPickemMode]
+                ? selectedPlayoffPickemMode
+                : (pickem.default_mode || "expected_challenges");
+            selectedPlayoffPickemMode = mode;
+            const combos = getPlayoffPickemCombinations(mode);
+            if (!combos.length) return null;
+            const clampedIndex = Math.max(0, Math.min(selectedPlayoffPickemIndex, combos.length - 1));
+            selectedPlayoffPickemIndex = clampedIndex;
+            return {
+                combo: combos[clampedIndex],
+                index: clampedIndex,
+                rank: combos[clampedIndex].rank ?? (clampedIndex + 1),
+                total: combos.length,
+                combos,
+                mode,
+            };
+        }
+
+        function renderPlayoffPickemCardHtml() {
+            if (bracketLastResult?.format !== 8) return "";
+            const active = getActivePlayoffPickemCombination();
+            if (!active) return "";
+            const { combo, index, total, combos, mode } = active;
+            const isDiamondMode = mode === "diamond";
+            const totalOutcomes = bracketLastResult?.pickem_optimization?.total_brackets_evaluated || 128;
+            const subtitleText = `Exact over all ${totalOutcomes} outcomes · Expected correct picks: ${Number(combo.expected_correct ?? 0).toFixed(2)} / 7`;
+            const heroValue = isDiamondMode
+                ? pct(combo.diamond_probability)
+                : `${Number(combo.expected_challenges ?? 0).toFixed(2)} / 3`;
+            const heroLabel = isDiamondMode ? "Diamond (All 3)" : "Expected Challenges";
+
+            const selectorHtml = total > 1 ? `
+                <div class="pickem-rank-selector" role="group" aria-label="Top ${total} Playoff Pick'em combinations">
+                    <span class="pickem-rank-label">Top ${total} Combos</span>
+                    <div class="pickem-rank-buttons">
+                        ${combos.map((item, idx) => {
+                            const isActive = idx === index;
+                            const itemRank = item.rank ?? (idx + 1);
+                            const metricLabel = isDiamondMode
+                                ? pct(item.diamond_probability)
+                                : `${Number(item.expected_challenges ?? 0).toFixed(2)}/3`;
+                            const tooltip = isDiamondMode
+                                ? `Bracket #${itemRank}: ${pct(item.diamond_probability)} Diamond chance (${Number(item.expected_challenges ?? 0).toFixed(2)}/3 challenges)`
+                                : `Bracket #${itemRank}: ${Number(item.expected_challenges ?? 0).toFixed(2)}/3 expected challenges (${pct(item.diamond_probability)} Diamond)`;
+                            return `
+                                <button
+                                    type="button"
+                                    class="pickem-rank-btn${isActive ? " is-active" : ""}"
+                                    data-playoff-pickem-rank="${idx}"
+                                    aria-pressed="${isActive}"
+                                    title="${escapeText(tooltip)}"
+                                >
+                                    <span class="pickem-rank-num">${itemRank}</span>
+                                    <span class="pickem-rank-prob">${escapeText(metricLabel)}</span>
+                                </button>
+                            `;
+                        }).join("")}
+                    </div>
+                </div>
+            ` : "";
+
+            const qfPicks = combo.picks?.quarterfinals || [];
+            const sfPicks = combo.picks?.semifinals || [];
+            const gfPick = combo.picks?.grand_final || "";
+
+            const renderPickTile = (slotLabel, team, prob) => `
+                <div class="playoff-pickem-pick-tile">
+                    <div class="playoff-pickem-pick-meta">
+                        <span class="playoff-pickem-slot">${escapeText(slotLabel)}</span>
+                        <span class="playoff-pickem-prob">${pct(prob)}</span>
+                    </div>
+                    <div class="playoff-pickem-team" title="${escapeText(team)}">${escapeText(team)}</div>
+                </div>
+            `;
+
+            const fourthChallengeTitle = isDiamondMode ? "Expected Challenges" : "All 3 (Diamond)";
+            const fourthChallengeValue = isDiamondMode
+                ? `${Number(combo.expected_challenges ?? 0).toFixed(2)} / 3`
+                : pct(combo.diamond_probability);
+
+            return `
+                <div class="pickem-card playoff-pickem-card">
+                    <div class="pickem-card-header">
+                        <div class="pickem-header-main">
+                            <h4>Playoff Pick 'ems Strategy Optimizer</h4>
+                            <span class="subtle">${escapeText(subtitleText)}</span>
+                        </div>
+                        <div class="pickem-header-actions playoff-pickem-actions">
+                            <div class="playoff-pickem-mode-toggle" role="group" aria-label="Playoff Pick'em optimization goal">
+                                <button
+                                    type="button"
+                                    class="playoff-pickem-mode-btn${!isDiamondMode ? " is-active" : ""}"
+                                    data-playoff-pickem-mode="expected_challenges"
+                                    aria-pressed="${!isDiamondMode}"
+                                >Maximize Challenges</button>
+                                <button
+                                    type="button"
+                                    class="playoff-pickem-mode-btn${isDiamondMode ? " is-active" : ""}"
+                                    data-playoff-pickem-mode="diamond"
+                                    aria-pressed="${isDiamondMode}"
+                                >Maximize Diamond</button>
+                            </div>
+                            <div class="pickem-probability-badge">
+                                <span class="probability-value">${escapeText(heroValue)}</span>
+                                <span class="probability-label">${escapeText(heroLabel)}</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    ${selectorHtml}
+
+                    <div class="playoff-pickem-challenges">
+                        <div class="playoff-pickem-challenge-stat">
+                            <span class="challenge-label">Quarter-finals (2+ / 4)</span>
+                            <span class="challenge-value">${pct(combo.qf_challenge_probability)}</span>
+                        </div>
+                        <div class="playoff-pickem-challenge-stat">
+                            <span class="challenge-label">Semi-finals (1+ / 2)</span>
+                            <span class="challenge-value">${pct(combo.sf_challenge_probability)}</span>
+                        </div>
+                        <div class="playoff-pickem-challenge-stat">
+                            <span class="challenge-label">Grand Final (Champion)</span>
+                            <span class="challenge-value">${pct(combo.gf_challenge_probability)}</span>
+                        </div>
+                        <div class="playoff-pickem-challenge-stat is-highlight">
+                            <span class="challenge-label">${escapeText(fourthChallengeTitle)}</span>
+                            <span class="challenge-value">${escapeText(fourthChallengeValue)}</span>
+                        </div>
+                    </div>
+
+                    <div class="playoff-pickem-bracket-grid">
+                        <div class="playoff-pickem-round-col">
+                            <h5>Quarter-finals <span class="subtle-info">(Need 2+)</span></h5>
+                            <div class="playoff-pickem-round-list">
+                                ${qfPicks.map((team, idx) => renderPickTile(
+                                    `QF ${idx + 1}`,
+                                    team,
+                                    bracketResultByLabel(`Quarter-final ${idx + 1}`)?.outcomes?.[team]
+                                )).join("")}
+                            </div>
+                        </div>
+                        <div class="playoff-pickem-round-col">
+                            <h5>Semi-finals <span class="subtle-info">(Need 1+)</span></h5>
+                            <div class="playoff-pickem-round-list">
+                                ${sfPicks.map((team, idx) => renderPickTile(
+                                    `SF ${idx + 1}`,
+                                    team,
+                                    bracketResultByLabel(`Semi-final ${idx + 1}`)?.outcomes?.[team]
+                                )).join("")}
+                            </div>
+                        </div>
+                        <div class="playoff-pickem-round-col">
+                            <h5>Grand Final <span class="subtle-info">(Champion)</span></h5>
+                            <div class="playoff-pickem-round-list">
+                                ${gfPick ? renderPickTile(
+                                    "Winner",
+                                    gfPick,
+                                    bracketResultByLabel("Grand final")?.outcomes?.[gfPick]
+                                ) : ""}
                             </div>
                         </div>
                     </div>
@@ -1542,6 +1723,10 @@
                         ${projectedBracketCard("Grand final", finalFormat, bracketResultByLabel("Grand final"))}
                     </div>
                 </section>
+                ${(() => {
+                    const playoffPickemHtml = renderPlayoffPickemCardHtml();
+                    return playoffPickemHtml ? `<div id="playoff-pickem-section" class="playoff-pickem-section">${playoffPickemHtml}</div>` : "";
+                })()}
             `;
         }
 
@@ -1556,6 +1741,10 @@
             bracketLastTeams = data.teams || bracketLastTeams;
             bracketLastResult = data;
             selectedPickemIndex = 0;
+            selectedPlayoffPickemIndex = 0;
+            if (!data.pickem_optimization?.modes?.[selectedPlayoffPickemMode] && data.pickem_optimization?.default_mode) {
+                selectedPlayoffPickemMode = data.pickem_optimization.default_mode;
+            }
             showBracketWarning(data.warning);
             if (data.format === 16) {
                 const matchType = data.settings.bo3_only ? "BO3-only matches" : "dynamic BO1/BO3 matches";
@@ -1620,6 +1809,7 @@
             bracketExpandedCards = new Set();
             swissExpandedRecords = new Set();
             selectedPickemIndex = 0;
+            selectedPlayoffPickemIndex = 0;
             
             const count = Number(document.getElementById("bracket-format").value);
             const defaultMsg = count === 16 
@@ -2342,7 +2532,40 @@
             }
         });
         document.getElementById("bracket-board").addEventListener("click", event => {
-            const rankBtn = event.target.closest(".pickem-rank-btn");
+            const playoffModeBtn = event.target.closest("[data-playoff-pickem-mode]");
+            if (playoffModeBtn) {
+                const nextMode = playoffModeBtn.dataset.playoffPickemMode;
+                if (nextMode && nextMode !== selectedPlayoffPickemMode) {
+                    selectedPlayoffPickemMode = nextMode;
+                    selectedPlayoffPickemIndex = 0;
+                    const section = document.getElementById("playoff-pickem-section");
+                    if (section) {
+                        section.innerHTML = renderPlayoffPickemCardHtml();
+                        const activeBtn = section.querySelector(`[data-playoff-pickem-mode="${selectedPlayoffPickemMode}"]`);
+                        if (activeBtn) activeBtn.focus();
+                    } else {
+                        renderEditableBracket();
+                    }
+                }
+                return;
+            }
+            const playoffRankBtn = event.target.closest("[data-playoff-pickem-rank]");
+            if (playoffRankBtn) {
+                const nextIndex = Number(playoffRankBtn.dataset.playoffPickemRank);
+                if (Number.isInteger(nextIndex) && nextIndex >= 0 && nextIndex !== selectedPlayoffPickemIndex) {
+                    selectedPlayoffPickemIndex = nextIndex;
+                    const section = document.getElementById("playoff-pickem-section");
+                    if (section) {
+                        section.innerHTML = renderPlayoffPickemCardHtml();
+                        const activeBtn = section.querySelector(`[data-playoff-pickem-rank="${selectedPlayoffPickemIndex}"]`);
+                        if (activeBtn) activeBtn.focus();
+                    } else {
+                        renderEditableBracket();
+                    }
+                }
+                return;
+            }
+            const rankBtn = event.target.closest(".pickem-rank-btn[data-pickem-rank]");
             if (rankBtn) {
                 const nextIndex = Number(rankBtn.dataset.pickemRank);
                 if (Number.isInteger(nextIndex) && nextIndex >= 0 && nextIndex !== selectedPickemIndex) {
