@@ -80,15 +80,15 @@ Series predictions are built in two stages. First, `model/veto_sim.py` simulates
 ### Installation
 
 ```bash
-python -m venv venv
-.\venv\Scripts\activate
+python -m venv .venv
+.\.venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
 On Linux/macOS, activate with:
 
 ```bash
-source venv/bin/activate
+source .venv/bin/activate
 ```
 
 Optional map images can be placed in `static/maps/` using filenames such as `de_mirage.png`, `de_nuke.png`, and `de_inferno.png`. These images are ignored by git.
@@ -109,7 +109,7 @@ Then open `http://127.0.0.1:8765/`.
 
 The Scraper tab runs `update.py` either once or in its jittered loop. It exposes the loop interval, random jitter, result-page count, and optional match cap. While a pass is running, the tab shows stage progress for completed-match scraping, upcoming-match prediction and odds scraping, and shadow-ledger refreshes. It also records separate date/time values for the last completed-match scrape, the last upcoming-match scrape, and the last ledger refresh, since upcoming odds collection can finish much later than the completed-results scrape.
 
-The Model tab includes the Retrain button for `pipeline.py`, with live log output and progress updates. It also shows model-version training diagnostics for the selected saved checkpoint, including Brier score, log loss, mirrored log loss, accuracy, ROC AUC, label mean, prediction mean, symmetry error, training maps, and the reconstructed temporal test slice. The Scraper and Model sidebar tabs show an animated activity indicator while their background jobs are running. The dashboard prefers `venv\Scripts\python.exe` when it exists so launched jobs use the project dependencies; otherwise it falls back to the Python interpreter that started the dashboard.
+The Model tab includes the Retrain button for `pipeline.py`, with live log output and progress updates. It also shows model-version training diagnostics for the selected saved checkpoint, including Brier score, log loss, mirrored log loss, accuracy, ROC AUC, label mean, prediction mean, symmetry error, training maps, and the reconstructed temporal test slice. The Scraper and Model sidebar tabs show an animated activity indicator while their background jobs are running. The dashboard prefers `.venv\Scripts\python.exe` when it exists so launched jobs use the project dependencies; otherwise it falls back to the Python interpreter that started the dashboard.
 
 ### 1. Scrape Recent Results
 

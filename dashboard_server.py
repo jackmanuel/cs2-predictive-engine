@@ -32,7 +32,7 @@ CLEAN_MAPS_PATH = PROJECT_ROOT / "data" / "processed" / "clean_maps.parquet"
 LIQUIPEDIA_ALIASES_PATH = PROJECT_ROOT / "data" / "liquipedia_team_aliases.csv"
 LIQUIPEDIA_LINKS_PATH = PROJECT_ROOT / "data" / "liquipedia_links.json"
 SCRAPER_STATE_PATH = PROJECT_ROOT / "data" / "scraper_state.json"
-VENV_PYTHON_PATH = PROJECT_ROOT / "venv" / "Scripts" / "python.exe"
+VENV_PYTHON_PATH = PROJECT_ROOT / ".venv" / "Scripts" / "python.exe"
 PROJECT_PYTHON = str(VENV_PYTHON_PATH if VENV_PYTHON_PATH.exists() else Path(sys.executable))
 
 
