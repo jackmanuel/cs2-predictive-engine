@@ -111,6 +111,7 @@ def main():
     parser.add_argument("--threshold", type=float, default=MC_THRESHOLD, help="Probability truncation threshold")
     parser.add_argument("--no-report", action="store_true", help="Do not generate the HTML report")
     parser.add_argument("--no-open", action="store_true", help="Do not open the report in the browser automatically")
+    parser.add_argument("--archive-html", action="store_true", help="Archive raw HLTV matches HTML to data/raw/hltv_archive/")
 
     args = parser.parse_args()
 
@@ -127,8 +128,8 @@ def main():
             logger.info("Fetching upcoming matches from HLTV...")
             matches = client.fetch_upcoming_matches(event_id=args.event_id)
             # Capture the raw HTML retrieved by the client
-            if hasattr(client, 'last_html'):
-                 archive_hltv_html(client.last_html)
+            if args.archive_html and hasattr(client, 'last_html'):
+                archive_hltv_html(client.last_html)
     except Exception as e:
         logger.error(f"Failed to fetch/parse matches: {e}")
         if not args.html_file:
