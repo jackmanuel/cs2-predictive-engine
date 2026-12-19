@@ -5,6 +5,7 @@ import pytest
 
 from ingestion import fetch_hltv_matches as scraper
 from ingestion.hltv_client import HLTVClient
+from ingestion.match_store import MatchStore
 
 
 def match(number, date="2026-10-01", team1="G2", team2="Other"):
@@ -45,9 +46,9 @@ class FakeClient:
 
 @pytest.fixture
 def run(tmp_path, monkeypatch, caplog):
-    path = tmp_path / "raw" / "hltv_matches.json"
+    path = tmp_path / "raw" / "hltv_matches.db"
     client = FakeClient()
-    monkeypatch.setattr(scraper, "HLTV_MATCHES_FILE", path)
+    monkeypatch.setattr(scraper, "HLTV_MATCHES_DB", path)
     monkeypatch.setattr(scraper, "HLTVClient", lambda: client)
     caplog.set_level(logging.INFO)
     return client, path
@@ -88,7 +89,7 @@ def test_team_filter_before_details(run, whitelist, mode, numbers):
     expected = [rows[number - 1]["url"] for number in numbers]
     assert client.details == expected
     assert client.stats == [f"{url}/stats" for url in expected]
-    assert [record["url"] for record in json.loads(path.read_text())] == expected
+    assert [record["url"] for record in MatchStore(path).load_all_matches()] == expected
     assert client.stopped
 
 
@@ -188,8 +189,8 @@ def test_undated_default_scans_three_pages(run, whitelist, use_whitelist):
 
 def test_dry_run_leaves_canonical_file_unchanged(run, whitelist, caplog):
     client, path = run
-    path.parent.mkdir()
-    path.write_bytes(b"[]")
+    MatchStore(path).init_schema()
+    before_count = MatchStore(path).count()
     client.pages = [[
         match(3, "2026-10-02"),
         match(1, team2="The MongolZ"),
@@ -199,7 +200,7 @@ def test_dry_run_leaves_canonical_file_unchanged(run, whitelist, caplog):
         "--end-date", "2026-10-01", "--team-whitelist", str(whitelist), "--dry-run",
     ]) == 0
     assert client.scanned and not client.details and not client.stats
-    assert path.read_bytes() == b"[]"
+    assert MatchStore(path).count() == before_count
     assert "The MongolZ | 1 selected" in caplog.text
     assert "G2 | 1 selected" in caplog.text
     assert match(1)["url"] in caplog.text
@@ -215,15 +216,15 @@ def test_resume_and_retry_in_place(run, retry):
     client.pages = [[success, failure, repeated_failure, match(4)]]
     client.failures.add(repeated_failure["url"])
     records = [success, {**failure, "error": "old"}, {**repeated_failure, "error": "old"}]
-    path.parent.mkdir()
-    path.write_text(json.dumps(records))
+    MatchStore(path).upsert_matches(records)
     assert scraper.main(["--retry-errors"] if retry else []) == 0
     expected = [failure["url"], repeated_failure["url"]] if retry else []
     assert client.details == [*expected, match(4)["url"]]
-    saved = json.loads(path.read_text())
-    assert len(saved) == 4 and saved[0] == success
-    assert ("error" in saved[1]) == (not retry)
-    assert saved[2]["error"] == ("test detail failure" if retry else "old")
+    saved_by_url = {row["url"]: row for row in MatchStore(path).load_all_matches()}
+    assert len(saved_by_url) == 4
+    assert saved_by_url[success["url"]]["team1"] == success["team1"]
+    assert ("error" in saved_by_url[failure["url"]]) == (not retry)
+    assert saved_by_url[repeated_failure["url"]]["error"] == ("test detail failure" if retry else "old")
 
 
 def test_third_consecutive_failure_is_saved(run):
@@ -231,28 +232,13 @@ def test_third_consecutive_failure_is_saved(run):
     client.pages = [[match(number) for number in range(4)]]
     client.failures = {row["url"] for row in client.pages[0]}
     assert scraper.main([]) == 1
-    saved = json.loads(path.read_text())
+    saved = MatchStore(path).load_all_matches()
     assert [row["url"] for row in saved] == client.details == [match(i)["url"] for i in range(3)]
     assert all("error" in row for row in saved)
     assert client.stopped
 
 
-def test_failed_atomic_replace_preserves_canonical_data(run, monkeypatch):
-    client, path = run
-    client.pages = [[match(1)]]
-    path.parent.mkdir()
-    path.write_bytes(b"[]")
-
-    def fail_replace(self, target):
-        raise PermissionError("test replace failure")
-
-    monkeypatch.setattr(type(path), "replace", fail_replace)
-    assert scraper.main([]) == 1
-    assert path.read_bytes() == b"[]"
-    assert list(path.parent.iterdir()) == [path]
-
-
-@pytest.mark.parametrize("content", [b"{", b"{}", b'[null]'])
+@pytest.mark.parametrize("content", [b"{", b"not a sqlite db", b"corrupt"])
 def test_invalid_canonical_data_stops_before_client(run, monkeypatch, caplog, content):
     _, path = run
     path.parent.mkdir()

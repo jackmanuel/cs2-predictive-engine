@@ -1,19 +1,18 @@
 import argparse
 import csv
-import json
 import logging
 import os
 import random
 import sys
-import tempfile
 import time
 from collections import Counter
 from datetime import date
 from pathlib import Path
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from config import HLTV_MATCHES_FILE
+from config import HLTV_MATCHES_DB
 from ingestion.hltv_client import HLTVClient
+from ingestion.match_store import MatchStore, extract_match_id, utc_now_iso
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -104,42 +103,9 @@ def parse_args(argv=None):
     return args, whitelist
 
 
-def load_matches(path):
-    try:
-        with path.open(encoding="utf-8") as source:
-            records = json.load(source)
-        if not isinstance(records, list) or any(not isinstance(record, dict) for record in records):
-            raise ValueError("expected a JSON array of match objects")
-    except FileNotFoundError:
-        if not path.is_symlink():
-            return [], {}
-        raise ValueError(f"Canonical data link {path} has no target") from None
-    except (OSError, ValueError) as exc:
-        raise ValueError(f"Cannot read canonical data at {path}. Repair or restore the file before retrying. {exc}") from exc
-
-    stored = {}
-    for index, record in enumerate(records):
-        url = record.get("url")
-        if isinstance(url, str) and url:
-            # Prefer a successful record if the corpus already contains this URL more than once.
-            if url not in stored or "error" in records[stored[url]]:
-                stored[url] = index
-    return records, stored
-
-
-def save_matches(path, records):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
-        ) as destination:
-            temporary_path = Path(destination.name)
-            json.dump(records, destination, indent=2)
-        temporary_path.replace(path)
-    finally:
-        if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
+def load_stored_status(store: MatchStore) -> dict[str, bool]:
+    store.validate_readable()
+    return store.get_stored_url_status()
 
 
 def listing_date(match):
@@ -149,7 +115,7 @@ def listing_date(match):
         return None
 
 
-def discover_matches(client, args, whitelist, records, stored):
+def discover_matches(client, args, whitelist, stored_status):
     seen = set()
     eligible = []
     counts = Counter()
@@ -192,8 +158,8 @@ def discover_matches(client, args, whitelist, records, stored):
                 counts["outside date bounds"] += 1
             elif whitelist and not matches_whitelist(match, whitelist, args.team_match):
                 counts["team excluded"] += 1
-            elif url in stored:
-                if "error" not in records[stored[url]]:
+            elif url in stored_status:
+                if not stored_status[url]:
                     counts["stored successes skipped"] += 1
                 elif args.retry_errors:
                     counts["eligible retries"] += 1
@@ -252,11 +218,12 @@ def report_discovery(args, whitelist, selected, counts, pages, unique, reason):
         logger.info("Listed teams with zero selected matches | %s", ", ".join(no_matches) or "none")
 
 
-def scrape_matches(client, selected, path, records, stored):
+def scrape_matches(client, selected, store: MatchStore):
     consecutive_errors = 0
     for number, listing in enumerate(selected, start=1):
         match = dict(listing)
         url = match["url"]
+        match.setdefault("match_id", extract_match_id(url))
         logger.info("[%d/%d] Scraping %s vs %s (%s) | %s", number, len(selected),
                     match["team1"], match["team2"], match.get("date"), url)
         try:
@@ -266,6 +233,21 @@ def scrape_matches(client, selected, path, records, stored):
                 map_stats = client.fetch_map_stats(stats_url) if stats_url else {}
                 map_data["round_history"] = map_stats.get("round_history", "")
                 map_data["player_stats"] = map_stats.get("player_stats", [])
+
+            metadata = details.get("metadata") or {}
+            for key in (
+                "match_id",
+                "start_unix_ms",
+                "start_time_utc",
+                "team1_id",
+                "team2_id",
+                "event_id",
+                "winner",
+                "score",
+                "is_finished",
+            ):
+                if metadata.get(key) is not None:
+                    match[key] = metadata[key]
 
             match["match_info"] = details.get("match_info", [])
             match["player_stats"] = details.get("player_stats", [])
@@ -279,11 +261,8 @@ def scrape_matches(client, selected, path, records, stored):
             match["error"] = str(exc)
             consecutive_errors += 1
 
-        if url in stored:
-            records[stored[url]] = match
-        else:
-            records.append(match)
-        save_matches(path, records)
+        match["scraped_at_utc"] = utc_now_iso()
+        store.upsert_match(match, set_scraped_at=True)
 
         if consecutive_errors >= 3:
             raise RuntimeError("Hit 3 consecutive errors during scraping details")
@@ -292,22 +271,22 @@ def scrape_matches(client, selected, path, records, stored):
             logger.info("Pausing between batches for %.1f seconds", break_time)
             time.sleep(break_time)
 
-    logger.info("Batch complete. Canonical dataset contains %d records.", len(records))
+    logger.info("Batch complete. Canonical dataset contains %d records.", store.count())
 
 
 def main(argv=None):
     args, whitelist = parse_args(argv)
-    path = Path(HLTV_MATCHES_FILE)
+    store = MatchStore(Path(HLTV_MATCHES_DB))
     client = None
     try:
-        records, stored = load_matches(path)
+        stored_status = load_stored_status(store)
         client = HLTVClient()
-        selected, counts, pages, unique, reason = discover_matches(client, args, whitelist, records, stored)
+        selected, counts, pages, unique, reason = discover_matches(client, args, whitelist, stored_status)
         report_discovery(args, whitelist, selected, counts, pages, unique, reason)
         if reason.startswith("abnormal"):
             return 1
         if not args.dry_run and selected:
-            scrape_matches(client, selected, path, records, stored)
+            scrape_matches(client, selected, store)
         return 0
     except Exception as exc:
         logger.error("Pipeline error: %s", exc)

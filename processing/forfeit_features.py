@@ -12,7 +12,8 @@ import numpy as np
 import pandas as pd
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from config import DEFAULT_TEAM_RANK, HLTV_MATCHES_FILE
+from config import DEFAULT_TEAM_RANK, HLTV_MATCHES_DB, HLTV_MATCHES_FILE
+from ingestion.match_store import load_canonical_matches, resolve_canonical_path
 from evaluation.forfeit_analysis import (
     build_match_rows,
     clean_event_name,
@@ -126,16 +127,14 @@ class ForfeitHistoryState:
     recent: RecentWindow = field(default_factory=RecentWindow)
 
 
-def load_raw_hltv_matches(input_path: str | Path = HLTV_MATCHES_FILE) -> list[dict[str, Any]]:
-    with Path(input_path).open("r", encoding="utf-8") as f:
-        matches = json.load(f)
-    return matches if isinstance(matches, list) else [matches]
+def load_raw_hltv_matches(input_path: str | Path | None = None) -> list[dict[str, Any]]:
+    return load_canonical_matches(input_path, include_player_stats=False)
 
 
 def build_forfeit_base_rows(
     matches: list[dict[str, Any]] | None = None,
     *,
-    input_path: str | Path = HLTV_MATCHES_FILE,
+    input_path: str | Path | None = None,
     include_nonstandard: bool = False,
     rank_type: str = "world",
 ) -> pd.DataFrame:

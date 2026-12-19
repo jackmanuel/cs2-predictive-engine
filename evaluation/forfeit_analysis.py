@@ -10,7 +10,8 @@ import pandas as pd
 from scipy import stats
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
-from config import DEFAULT_TEAM_RANK, HLTV_MATCHES_FILE
+from config import DEFAULT_TEAM_RANK, HLTV_MATCHES_DB, HLTV_MATCHES_FILE
+from ingestion.match_store import load_canonical_matches, resolve_canonical_path
 from processing.clean import detect_is_lan, get_showmatch_exclusion_reason, normalize_format, parse_rank
 
 
@@ -465,8 +466,7 @@ def print_recent_forfeits(df: pd.DataFrame, limit: int) -> None:
 
 
 def print_forfeit_analysis(args: argparse.Namespace) -> None:
-    with Path(args.input).open("r", encoding="utf-8") as f:
-        matches = json.load(f)
+    matches = load_canonical_matches(Path(args.input), include_player_stats=False)
 
     excluded_nonstandard = 0
     if not args.include_nonstandard:
@@ -567,7 +567,7 @@ def print_forfeit_analysis(args: argparse.Namespace) -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Terminal report for HLTV forfeit/default match analysis.")
-    parser.add_argument("--input", default=str(HLTV_MATCHES_FILE), help="Raw HLTV matches JSON path.")
+    parser.add_argument("--input", default=str(resolve_canonical_path()), help="Raw HLTV matches DB or JSON path.")
     parser.add_argument("--rank-type", choices=["world", "vrs"], default="world", help="Rank source for team-rank breakdowns.")
     parser.add_argument("--cadence", choices=["D", "W", "M"], default="W", help="Trend grouping: D=daily, W=weekly, M=monthly.")
     parser.add_argument("--limit", type=int, default=20, help="Maximum rows per table.")

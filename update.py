@@ -7,13 +7,14 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from config import HLTV_MATCHES_DB, HLTV_MATCHES_FILE
+from ingestion.match_store import MatchStore, is_sqlite_path, resolve_canonical_path
 from processing.clean import clean_data
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 DATA_DIR = PROJECT_ROOT / "data"
 STALE_MAP_THRESHOLD = 500
-HLTV_MATCHES_FILE = DATA_DIR / "raw" / "hltv_matches.json"
 TRAINING_STATE_FILE = DATA_DIR / "training_state.json"
 DEFAULT_INTERVAL_HOURS = 2.0
 DEFAULT_JITTER_MINUTES = 30.0
@@ -57,19 +58,22 @@ def is_played_raw_map(map_data: dict) -> bool:
 
 
 def count_raw_maps_since(trained_at: datetime) -> int | None:
-    if not HLTV_MATCHES_FILE.exists():
+    canonical_path = resolve_canonical_path()
+    if not canonical_path.exists():
         return None
 
     try:
-        with open(HLTV_MATCHES_FILE, "r", encoding="utf-8") as f:
+        if is_sqlite_path(canonical_path):
+            return MatchStore(canonical_path).count_played_maps_since(trained_at)
+        with open(canonical_path, "r", encoding="utf-8") as f:
             matches = json.load(f)
-    except (OSError, json.JSONDecodeError) as exc:
-        print(f"WARNING: Could not read canonical match data at {HLTV_MATCHES_FILE}: {exc}")
+    except Exception as exc:
+        print(f"WARNING: Could not read canonical match data at {canonical_path}: {exc}")
         return None
 
     new_maps = 0
     for match in matches:
-        match_date = parse_state_datetime(match.get("date"))
+        match_date = parse_state_datetime(match.get("start_time_utc") or match.get("date"))
         if match_date is None or match_date <= trained_at:
             continue
 

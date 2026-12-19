@@ -33,8 +33,9 @@ from pathlib import Path
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from config import DATA_DIR, HLTV_MATCHES_FILE
+from config import DATA_DIR, HLTV_MATCHES_DB, HLTV_MATCHES_FILE
 from ingestion.hltv_client import HLTVClient
+from ingestion.match_store import MatchStore, is_sqlite_path, load_canonical_matches, resolve_canonical_path
 from processing.clean import (
     get_nonstandard_roster_exclusion_reason,
     get_roster_status_flags,
@@ -763,17 +764,19 @@ def _required_series_wins(match_format: str, match_info: list = None):
     return None
 
 
-def _load_canonical_match_index():
+def _load_canonical_match_index(urls=None):
     """Loads canonical scraped match data keyed by normalized match URL."""
-    if not HLTV_MATCHES_FILE.exists():
-        logger.info(f"Canonical match data not found at {HLTV_MATCHES_FILE}; using HLTV fallback.")
+    canonical_path = resolve_canonical_path()
+    if not canonical_path.exists():
+        logger.info(f"Canonical match data not found at {canonical_path}; using HLTV fallback.")
         return {}
 
     try:
-        with open(HLTV_MATCHES_FILE, "r", encoding="utf-8") as f:
-            matches = json.load(f)
-    except (OSError, json.JSONDecodeError) as e:
-        logger.warning(f"Could not load canonical match data from {HLTV_MATCHES_FILE}: {e}")
+        if is_sqlite_path(canonical_path) and urls is not None:
+            return MatchStore(canonical_path).get_matches_by_urls(urls, include_player_stats=False)
+        matches = load_canonical_matches(canonical_path, include_player_stats=False)
+    except Exception as e:
+        logger.warning(f"Could not load canonical match data from {canonical_path}: {e}")
         return {}
 
     return {
@@ -1145,7 +1148,8 @@ def refresh_shadow():
             return
 
         logger.info(f"Resolving {len(pending)} past matches ({skipped} upcoming, skipped)...")
-        canonical_matches = _load_canonical_match_index()
+        pending_urls = [row["match_url"] for row in pending if row["match_url"]]
+        canonical_matches = _load_canonical_match_index(urls=pending_urls)
         updated = 0
         canonical_updated = 0
         fallback_rows = []

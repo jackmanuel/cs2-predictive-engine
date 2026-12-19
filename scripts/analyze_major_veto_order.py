@@ -26,7 +26,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from config import HLTV_MATCHES_FILE
+from config import HLTV_MATCHES_DB, HLTV_MATCHES_FILE
+from ingestion.match_store import load_canonical_matches, resolve_canonical_path
 from processing.clean import normalize_format
 
 ACTION_RE = re.compile(r"^\s*\d+\.\s*(.*?)\s+(removed|picked)\s+(.*?)\s*$", re.I)
@@ -239,12 +240,11 @@ def main() -> None:
     parser.add_argument(
         "--raw-path",
         type=Path,
-        default=HLTV_MATCHES_FILE,
-        help="Path to raw HLTV matches JSON file (default: config.HLTV_MATCHES_FILE).",
+        default=resolve_canonical_path(),
+        help="Path to raw HLTV matches DB or JSON file (default: config.HLTV_MATCHES_DB).",
     )
     args = parser.parse_args()
-    with args.raw_path.open(encoding="utf-8") as handle:
-        matches = json.load(handle)
+    matches = load_canonical_matches(args.raw_path, include_player_stats=False)
     analyze_matches(matches)
 
 

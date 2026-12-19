@@ -15,13 +15,16 @@ from typing import List, Dict
 # Ensure project root is in path for config and historical data access
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 try:
-    from config import PROCESSED_DIR, DATA_DIR, HLTV_MATCHES_FILE, VETO_WINDOW_DAYS, MC_ITERATIONS
+    from config import PROCESSED_DIR, DATA_DIR, HLTV_MATCHES_DB, HLTV_MATCHES_FILE, VETO_WINDOW_DAYS, MC_ITERATIONS
+    from ingestion.match_store import MatchStore, is_sqlite_path, resolve_canonical_path
 except ImportError:
     PROCESSED_DIR = Path("data/processed")
     DATA_DIR = Path("data")
+    HLTV_MATCHES_DB = DATA_DIR / "raw" / "hltv_matches.db"
     HLTV_MATCHES_FILE = DATA_DIR / "raw" / "hltv_matches.json"
     VETO_WINDOW_DAYS = 90
     MC_ITERATIONS = 10000
+    from ingestion.match_store import MatchStore, is_sqlite_path, resolve_canonical_path
 
 from processing.clean import get_invalid_veto_exclusion_reason, normalize_format, normalize_name
 from processing.map_pool import ACTIVE_MAP_POOL, canonical_map_name
@@ -113,10 +116,19 @@ def load_raw_matches(raw_path: Path = HLTV_MATCHES_FILE) -> list:
     _RAW_MATCH_CACHE["matches"] = matches
     return matches
 
-def load_team_ban_history(team_id: str, cutoff=None, raw_path: Path = HLTV_MATCHES_FILE) -> dict:
+def load_team_ban_history(team_id: str, cutoff=None, raw_path: Path | None = None) -> dict:
     """Loads explicit HLTV ban history for a team from raw match veto text."""
     history = empty_ban_history()
-    matches = load_raw_matches(raw_path)
+    resolved = resolve_canonical_path(raw_path)
+    if is_sqlite_path(resolved):
+        since_date = cutoff.strftime("%Y-%m-%d") if cutoff is not None else None
+        try:
+            matches = MatchStore(resolved).get_team_veto_matches(team_id, since_date=since_date)
+        except Exception as exc:
+            logger.warning(f"Warning: Could not load raw veto history from {resolved}: {exc}")
+            matches = []
+    else:
+        matches = load_raw_matches(resolved)
 
     for match in matches:
         if get_invalid_veto_exclusion_reason(match):

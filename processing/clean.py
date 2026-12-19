@@ -8,7 +8,8 @@ import pandas as pd
 
 # Ensure project root is in path for config import
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from config import PROCESSED_DIR, DEFAULT_TEAM_RANK, HLTV_MATCHES_FILE
+from config import PROCESSED_DIR, DEFAULT_TEAM_RANK, HLTV_MATCHES_DB, HLTV_MATCHES_FILE
+from ingestion.match_store import load_canonical_matches, resolve_canonical_path
 from processing.map_pool import BO1_MAP_ABBREVIATIONS
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -261,17 +262,27 @@ def get_nonstandard_roster_exclusion_reason(match: dict) -> str | None:
     series_players = set()
 
     for map_data in match.get("hltv_maps", []):
-        player_stats = map_data.get("player_stats", [])
-        if not player_stats:
-            continue
+        lightweight_players = map_data.get("players")
+        if isinstance(lightweight_players, list) and (lightweight_players or map_data.get("player_count")):
+            map_players = {
+                normalize_player_name(name)
+                for name in lightweight_players
+                if normalize_player_name(name)
+            }
+            raw_count = map_data.get("player_count")
+            player_count = len(map_players) if map_players else (int(raw_count) if isinstance(raw_count, int) else 0)
+        else:
+            player_stats = map_data.get("player_stats", [])
+            if not player_stats:
+                continue
 
-        map_players = {
-            normalize_player_name(player.get("player", ""))
-            for player in player_stats
-            if normalize_player_name(player.get("player", ""))
-        }
+            map_players = {
+                normalize_player_name(player.get("player", ""))
+                for player in player_stats
+                if normalize_player_name(player.get("player", ""))
+            }
+            player_count = len(map_players) if map_players else len(player_stats)
 
-        player_count = len(map_players) if map_players else len(player_stats)
         map_name = map_data.get("map_name", "unknown map")
         if player_count > MAX_STANDARD_PLAYERS:
             return f"{player_count} players recorded on {map_name}"
@@ -403,11 +414,10 @@ def load_raw_maps() -> pd.DataFrame:
     excluded_nonstandard_rosters = 0
     excluded_roster_anomalies = 0
     
-    # Pure HLTV files (Canonical Source)
-    hltv_pure_path = HLTV_MATCHES_FILE
+    # Pure HLTV canonical store (SQLite MatchStore preferred, JSON fallback)
+    hltv_pure_path = resolve_canonical_path()
     if hltv_pure_path.exists():
-        with open(hltv_pure_path, "r", encoding="utf-8") as f:
-            hltv_data = json.load(f)
+        hltv_data = load_canonical_matches(hltv_pure_path, include_player_stats=False)
             
         for match in hltv_data:
             exclusion_reason = get_showmatch_exclusion_reason(match)

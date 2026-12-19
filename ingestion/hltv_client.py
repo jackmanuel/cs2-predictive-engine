@@ -4,7 +4,7 @@ import re
 import logging
 import statistics
 import subprocess
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Dict, Optional
 from bs4 import BeautifulSoup
@@ -426,37 +426,62 @@ class HLTVClient:
         
         soup = BeautifulSoup(self.driver.page_source, 'html.parser')
         
-        # 1. Extract Match Metadata (Teams, Date, Event, Result)
+        # 1. Extract Match Metadata (Teams, Date, Event, Result, IDs)
+        match_id_match = re.search(r"/matches/(\d+)(?:/|$)", match_url)
         match_metadata = {
+            "match_id": int(match_id_match.group(1)) if match_id_match else None,
             "team1": "Unknown",
+            "team1_id": None,
             "team2": "Unknown",
+            "team2_id": None,
             "date": None,
             "time": None,
+            "start_unix_ms": None,
+            "start_time_utc": None,
             "event": "Unknown",
+            "event_id": None,
             "format": "Unknown",
             "is_finished": False,
             "winner": None,
             "score": None
         }
         try:
-            # Date/Time
+            # Date/Time (always UTC from HLTV's epoch-ms data-unix attribute)
             time_el = soup.find('div', class_='date')
             if time_el and time_el.get('data-unix'):
                 unix_ms = int(time_el['data-unix'])
-                dt = datetime.fromtimestamp(unix_ms / 1000.0)
-                match_metadata['date'] = dt.strftime('%Y-%m-%d')
-                match_metadata['time'] = dt.strftime('%H:%M')
+                dt_utc = datetime.fromtimestamp(unix_ms / 1000.0, tz=timezone.utc)
+                match_metadata['start_unix_ms'] = unix_ms
+                match_metadata['start_time_utc'] = dt_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
+                match_metadata['date'] = dt_utc.strftime('%Y-%m-%d')
+                match_metadata['time'] = dt_utc.strftime('%H:%M')
             
-            # Teams and Event
-            # Using the standard HLTV classes for match headers
-            t1_name_el = soup.find('div', class_='team1-gradient').find('div', class_='teamName') if soup.find('div', class_='team1-gradient') else None
-            t2_name_el = soup.find('div', class_='team2-gradient').find('div', class_='teamName') if soup.find('div', class_='team2-gradient') else None
+            # Teams and Event (names + HLTV numeric IDs)
+            t1_grad = soup.find('div', class_='team1-gradient')
+            t2_grad = soup.find('div', class_='team2-gradient')
+            t1_name_el = t1_grad.find('div', class_='teamName') if t1_grad else None
+            t2_name_el = t2_grad.find('div', class_='teamName') if t2_grad else None
             
             if t1_name_el: match_metadata['team1'] = t1_name_el.text.strip()
             if t2_name_el: match_metadata['team2'] = t2_name_el.text.strip()
+            if t1_grad:
+                t1_link = t1_grad.find('a', href=re.compile(r'/team/\d+'))
+                if t1_link:
+                    mt = re.search(r'/team/(\d+)', t1_link.get('href', ''))
+                    if mt: match_metadata['team1_id'] = int(mt.group(1))
+            if t2_grad:
+                t2_link = t2_grad.find('a', href=re.compile(r'/team/\d+'))
+                if t2_link:
+                    mt = re.search(r'/team/(\d+)', t2_link.get('href', ''))
+                    if mt: match_metadata['team2_id'] = int(mt.group(1))
             
             event_el = soup.find('div', class_='event text-ellipsis')
-            if event_el: match_metadata['event'] = event_el.text.strip()
+            if event_el:
+                match_metadata['event'] = event_el.text.strip()
+                event_link = event_el.find('a', href=re.compile(r'/events/\d+'))
+                if event_link:
+                    mt = re.search(r'/events/(\d+)', event_link.get('href', ''))
+                    if mt: match_metadata['event_id'] = int(mt.group(1))
 
             # Format (Best of X)
             format_el = soup.find('div', class_='preformatted-text')

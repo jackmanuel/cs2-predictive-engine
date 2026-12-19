@@ -21,7 +21,8 @@ from pathlib import Path
 from typing import Iterable
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from config import HLTV_MATCHES_FILE
+from config import HLTV_MATCHES_DB, HLTV_MATCHES_FILE
+from ingestion.match_store import load_canonical_matches, resolve_canonical_path
 from model.veto_sim import MAP_POOL
 from processing.clean import get_invalid_veto_exclusion_reason, normalize_format, normalize_name
 from processing.map_pool import canonical_map_name, map_pool_eras_with_bounds
@@ -868,7 +869,7 @@ def build_grid_models() -> list[ModelSpec]:
 
 
 def load_matches(raw_path: Path, eras: tuple[MapPoolEra, ...]) -> list[MatchVeto]:
-    payload = json.loads(raw_path.read_text(encoding="utf-8"))
+    payload = load_canonical_matches(raw_path, include_player_stats=False)
     event_era_hints = infer_event_era_hints(payload, eras)
     matches = [parse_veto_match(record, eras, event_era_hints) for record in payload]
     return sorted((match for match in matches if match is not None), key=lambda match: (match.date, match.match_id))
@@ -925,7 +926,7 @@ def write_csv(records: list[dict[str, object]], output_path: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Backtest historical CS2 veto ban-weighting models.")
-    parser.add_argument("--raw", type=Path, default=HLTV_MATCHES_FILE, help="Raw HLTV match JSON path.")
+    parser.add_argument("--raw", type=Path, default=resolve_canonical_path(), help="Raw HLTV match DB or JSON path.")
     parser.add_argument("--map-pool-eras", type=Path, help="Optional JSON file with map-pool era definitions.")
     parser.add_argument("--window-days", type=int, default=90, help="Historical lookback window. Use 0 for all history.")
     parser.add_argument("--min-prior-team-bans", type=int, default=0, help="Exclude rows before this many prior team bans.")
